@@ -1,0 +1,116 @@
+package com.truevoice.app.data
+
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.FirebaseAuthWeakPasswordException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.tasks.await
+
+sealed interface AuthStage {
+    data object Loading : AuthStage
+    data object SignedOut : AuthStage
+    data class NeedsVerification(val email: String) : AuthStage
+    data object NeedsName : AuthStage
+    data class Ready(val uid: String, val displayName: String) : AuthStage
+    data class Error(val message: String) : AuthStage
+}
+
+/**
+ * Firebase Auth (email + password) with mandatory email verification, then a unique display name.
+ * The Firebase uid is the user's permanent unique ID (used for signaling); the display name is what people search.
+ */
+class AuthRepository(private val directory: UserDirectory) {
+    private val auth = FirebaseAuth.getInstance()
+    private val lock = Mutex()
+    private val _stage = MutableStateFlow<AuthStage>(AuthStage.Loading)
+    val stage: StateFlow<AuthStage> = _stage.asStateFlow()
+
+    val uid: String? get() = auth.currentUser?.uid
+
+    /** Fresh Firebase ID token (auto-refreshed by the SDK when close to expiry) for the signaling/detection servers. */
+    suspend fun idToken(forceRefresh: Boolean = false): String? = auth.currentUser?.getIdToken(forceRefresh)?.await()?.token
+
+    /** Re-evaluates where the user is in the sign-up funnel. Safe to call any time (e.g. on resume). */
+    suspend fun refresh(): AuthStage = lock.withLock {
+        val next = try {
+            compute()
+        } catch (e: CancellationException) {
+            // The caller's screen went away (e.g. another refresh already moved us on). Not an error.
+            throw e
+        } catch (e: Exception) {
+            AuthStage.Error(e.friendly())
+        }
+        _stage.value = next
+        next
+    }
+
+    private suspend fun compute(): AuthStage {
+        val u = auth.currentUser ?: return AuthStage.SignedOut
+        runCatching { u.reload().await() }      // picks up emailVerified after the link was clicked
+        val user = auth.currentUser ?: return AuthStage.SignedOut
+        if (!user.isEmailVerified) return AuthStage.NeedsVerification(user.email.orEmpty())
+        // The ID token only carries email_verified=true after a refresh; Firestore rules depend on it.
+        if (user.getIdToken(false).await().claims["email_verified"] != true) user.getIdToken(true).await()
+        val name = directory.myName(user.uid) ?: return AuthStage.NeedsName
+        return AuthStage.Ready(user.uid, name)
+    }
+
+    suspend fun signUp(email: String, password: String): Result<Unit> = runCatching {
+        val user = auth.createUserWithEmailAndPassword(email.trim(), password).await().user ?: error("Sign-up failed")
+        user.sendEmailVerification().await()
+        refresh(); Unit
+    }.mapError()
+
+    suspend fun signIn(email: String, password: String): Result<Unit> = runCatching {
+        auth.signInWithEmailAndPassword(email.trim(), password).await()
+        refresh(); Unit
+    }.mapError()
+
+    suspend fun resendVerification(): Result<Unit> = runCatching {
+        auth.currentUser?.sendEmailVerification()?.await() ?: error("Not signed in")
+        Unit
+    }.mapError()
+
+    suspend fun sendPasswordReset(email: String): Result<Unit> = runCatching {
+        auth.sendPasswordResetEmail(email.trim()).await(); Unit
+    }.mapError()
+
+    suspend fun claimName(name: String): Result<Unit> = runCatching {
+        val id = uid ?: error("Not signed in")
+        directory.claim(id, name.trim())
+        _stage.value = AuthStage.Ready(id, name.trim())
+    }.mapError()
+
+    fun signOut() {
+        PushTokens.forget()   // this device must stop ringing for the old account
+        auth.signOut()
+        _stage.value = AuthStage.SignedOut
+    }
+
+    /** Turns failures into user-friendly messages; cancellation is propagated, never reported as an error. */
+    private fun <T> Result<T>.mapError(): Result<T> {
+        (exceptionOrNull() as? CancellationException)?.let { throw it }
+        return recoverCatching { throw Exception(it.friendly(), it) }
+    }
+
+    private fun Throwable.friendly(): String = when (this) {
+        is NameTakenException -> message!!
+        is FirebaseAuthUserCollisionException -> "An account with this email already exists. Sign in instead."
+        is FirebaseAuthWeakPasswordException -> "That password is too weak. Use at least 8 characters."
+        is FirebaseAuthInvalidCredentialsException ->
+            if (errorCode == "ERROR_INVALID_EMAIL") "That email address doesn't look right." else "Wrong email or password."
+        is FirebaseAuthInvalidUserException -> "Wrong email or password."
+        is FirebaseTooManyRequestsException -> "Too many attempts. Please wait a few minutes and try again."
+        is FirebaseNetworkException -> "No internet connection."
+        else -> message ?: "Something went wrong"
+    }
+}

@@ -1,0 +1,92 @@
+rules_version = '2';
+
+// TrueVoice: unique display names + people search.
+//   users/{uid}             { displayName, displayNameLower }   one profile per account
+//   usernames/{lowercase}   { uid, displayName }                doc ID = lowercase name -> uniqueness
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function verified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function validName(n) {
+      return n is string && n.matches('^[A-Za-z0-9_.]{3,20}$');
+    }
+    function userDoc(uid) {
+      return /databases/$(database)/documents/users/$(uid);
+    }
+    function nameDoc(key) {
+      return /databases/$(database)/documents/usernames/$(key);
+    }
+
+    match /usernames/{key} {
+      // Any verified user may search/look up names (needed to find people to call).
+      allow read: if verified();
+
+      // Claim a name: only if nobody holds it (a `create` on an existing doc is impossible),
+      // only for yourself, and only together with your own users/{uid} pointing at it.
+      allow create: if verified()
+        && request.resource.data.keys().hasOnly(['uid', 'displayName'])
+        && request.resource.data.uid == request.auth.uid
+        && validName(request.resource.data.displayName)
+        && request.resource.data.displayName.lower() == key
+        && getAfter(userDoc(request.auth.uid)).data.displayNameLower == key;
+
+      // Release your old name, only when switching to a different one in the same write.
+      allow delete: if verified()
+        && resource.data.uid == request.auth.uid
+        && getAfter(userDoc(request.auth.uid)).data.displayNameLower != key;
+
+      allow update: if false;
+    }
+
+    match /users/{uid} {
+      // Lets the callee resolve a caller's uid to their display name.
+      allow read: if verified();
+
+      allow create, update: if verified()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['displayName', 'displayNameLower'])
+        && validName(request.resource.data.displayName)
+        && request.resource.data.displayNameLower == request.resource.data.displayName.lower()
+        // the name you point at must be reserved by YOU (in this same write or earlier)
+        && getAfter(nameDoc(request.resource.data.displayNameLower)).data.uid == uid
+        // when renaming, the old name must be released in the same write
+        && (resource == null
+            || resource.data.displayNameLower == request.resource.data.displayNameLower
+            || !existsAfter(nameDoc(resource.data.displayNameLower)));
+
+      allow delete: if false;
+    }
+
+    // Call signaling: inbox/{recipientUid}/msgs/{id}. Only the recipient reads/consumes; senders can only
+    // write messages stamped with their OWN uid and the server time, to users that actually exist.
+    match /inbox/{uid}/msgs/{msgId} {
+      allow read, delete: if verified() && request.auth.uid == uid;
+      allow create: if verified()
+        && request.resource.data.keys().hasOnly(['from', 'type', 'body', 'createdAt'])
+        && request.resource.data.from == request.auth.uid
+        && request.resource.data.type in ['offer', 'answer', 'ice', 'hangup', 'reject']
+        && request.resource.data.body is string
+        && request.resource.data.body.size() < 16384
+        && request.resource.data.createdAt == request.time
+        && exists(userDoc(uid));
+      allow update: if false;
+    }
+
+    // FCM push token for incoming-call alerts. Private to the owner; the Cloud Function reads it with admin access.
+    match /pushTokens/{uid} {
+      allow read, delete: if verified() && request.auth.uid == uid;
+      allow create, update: if verified() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['token', 'updatedAt'])
+        && request.resource.data.token is string
+        && request.resource.data.token.size() < 4096
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

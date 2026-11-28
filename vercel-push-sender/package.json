@@ -1,0 +1,10 @@
+{
+  "name": "truevoice-push",
+  "version": "1.0.0",
+  "dependencies": {
+    "firebase-admin": "^11.11.1"
+  },
+  "devDependencies": {
+    "vercel": "^65.16.0"
+  }
+}

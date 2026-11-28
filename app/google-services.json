@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "397139944700",
+    "project_id": "truevoice-siku-v2",
+    "storage_bucket": "truevoice-siku-v2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:397139944700:android:f6517959a823f2b53b2379",
+        "android_client_info": {
+          "package_name": "com.truevoice.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBfk8SddAkmA1DWLlFAFTYF6zAho-U_Yh8"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
