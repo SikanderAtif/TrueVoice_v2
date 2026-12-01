@@ -7,6 +7,7 @@ import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
 import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseAuthWeakPasswordException
+import com.google.firebase.auth.EmailAuthProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,7 +21,7 @@ sealed interface AuthStage {
     data object SignedOut : AuthStage
     data class NeedsVerification(val email: String) : AuthStage
     data object NeedsName : AuthStage
-    data class Ready(val uid: String, val displayName: String) : AuthStage
+    data class Ready(val uid: String, val displayName: String, val photoUrl: String? = null) : AuthStage
     data class Error(val message: String) : AuthStage
 }
 
@@ -35,6 +36,7 @@ class AuthRepository(private val directory: UserDirectory) {
     val stage: StateFlow<AuthStage> = _stage.asStateFlow()
 
     val uid: String? get() = auth.currentUser?.uid
+    val currentUser get() = auth.currentUser
 
     /** Fresh Firebase ID token (auto-refreshed by the SDK when close to expiry) for the signaling/detection servers. */
     suspend fun idToken(forceRefresh: Boolean = false): String? = auth.currentUser?.getIdToken(forceRefresh)?.await()?.token
@@ -61,7 +63,7 @@ class AuthRepository(private val directory: UserDirectory) {
         // The ID token only carries email_verified=true after a refresh; Firestore rules depend on it.
         if (user.getIdToken(false).await().claims["email_verified"] != true) user.getIdToken(true).await()
         val name = directory.myName(user.uid) ?: return AuthStage.NeedsName
-        return AuthStage.Ready(user.uid, name)
+        return AuthStage.Ready(user.uid, name, user.photoUrl?.toString())
     }
 
     suspend fun signUp(email: String, password: String): Result<Unit> = runCatching {
@@ -84,10 +86,18 @@ class AuthRepository(private val directory: UserDirectory) {
         auth.sendPasswordResetEmail(email.trim()).await(); Unit
     }.mapError()
 
-    suspend fun claimName(name: String): Result<Unit> = runCatching {
+    suspend fun claimName(name: String, photoUrl: String? = null): Result<Unit> = runCatching {
         val id = uid ?: error("Not signed in")
-        directory.claim(id, name.trim())
-        _stage.value = AuthStage.Ready(id, name.trim())
+        directory.updateProfile(id, name.trim(), photoUrl)
+        _stage.value = AuthStage.Ready(id, name.trim(), photoUrl)
+    }.mapError()
+
+    suspend fun changeEmail(newEmail: String, pass: String): Result<Unit> = runCatching {
+        val user = auth.currentUser ?: error("Not signed in")
+        val cred = EmailAuthProvider.getCredential(user.email!!, pass)
+        user.reauthenticate(cred).await()
+        user.verifyBeforeUpdateEmail(newEmail.trim()).await()
+        Unit
     }.mapError()
 
     fun signOut() {

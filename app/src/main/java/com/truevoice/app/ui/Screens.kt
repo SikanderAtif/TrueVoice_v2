@@ -2,15 +2,19 @@ package com.truevoice.app.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,24 +22,45 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.google.firebase.auth.userProfileChangeRequest
+import com.google.firebase.Firebase
+import com.google.firebase.storage.storage
+import kotlinx.coroutines.tasks.await
+import com.truevoice.app.R
 import com.truevoice.app.TrueVoiceApp
 import com.truevoice.app.call.CallManager
 import com.truevoice.app.call.CallState
 import com.truevoice.app.call.Verdict
 import com.truevoice.app.data.AuthStage
+import com.truevoice.app.net.Net
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.truevoice.app.data.UserHit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
 fun TrueVoiceRoot(app: TrueVoiceApp) {
-    MaterialTheme {
-        Surface(Modifier.fillMaxSize()) {
+    MaterialTheme(
+        colorScheme = lightColorScheme(
+            primary = Color(0xFF0099FF),
+            background = Color(0xFFF8F9FA)
+        )
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             val state by app.callManager.state.collectAsStateWithLifecycle()
             val stage by app.auth.stage.collectAsStateWithLifecycle()
             var onboarded by remember { mutableStateOf(app.store.onboarded) }
@@ -59,14 +84,13 @@ fun TrueVoiceRoot(app: TrueVoiceApp) {
 }
 
 // ---------------------------------------------------------------- permissions
-/** Runs [action] once the microphone permission is granted, asking first if needed. */
 @Composable
-private fun rememberMicGate(): (() -> Unit) -> Unit {
+fun rememberMicGate(): (() -> Unit) -> Unit {
     val ctx = LocalContext.current
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) pending?.invoke()
-        else Toast.makeText(ctx, "Microphone access is required for calls. Enable it in Settings > Apps > TrueVoice.", Toast.LENGTH_LONG).show()
+        else Toast.makeText(ctx, "Microphone access is required for calls.", Toast.LENGTH_LONG).show()
         pending = null
     }
     return { action ->
@@ -77,64 +101,104 @@ private fun rememberMicGate(): (() -> Unit) -> Unit {
 
 // ---------------------------------------------------------------- onboarding / consent
 @Composable
-private fun OnboardingScreen(app: TrueVoiceApp, onDone: () -> Unit) {
-    var analysis by remember { mutableStateOf(false) }
-    var understood by remember { mutableStateOf(false) }
+fun OnboardingScreen(app: TrueVoiceApp, onDone: () -> Unit) {
+    var micGranted by remember { mutableStateOf(false) }
+    var phoneGranted by remember { mutableStateOf(false) }
+    
     val perms = buildList {
         add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }.toTypedArray()
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { onDone() }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { map ->
+        micGranted = map[Manifest.permission.RECORD_AUDIO] == true
+        phoneGranted = true
+        app.store.saveConsent(true)
+        onDone()
+    }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("Welcome to TrueVoice", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text("Private VoIP calls with optional AI-voice (deepfake) detection to help protect you from voice-clone scams.")
-
-        SectionTitle("Permissions we will ask for")
-        Text("• Microphone — to carry your voice in calls. Used only during a call.")
-        Text("• Notifications — to show incoming calls and the ongoing-call controls.")
-
-        SectionTitle("How deepfake detection works")
-        Text("If you turn it on, the voice of the PERSON YOU ARE TALKING TO is sent, live and encrypted (TLS), to our detection server while the call is in progress. The server returns a real-time warning if the voice looks AI-generated.")
-        Text("• Your own microphone audio is never sent to the detection server by your app.")
-        Text("• The audio is analysed live and discarded immediately. It is never recorded or stored.")
-        Text("• Your detection setting only controls whether YOU analyse the other person. The other person can do the same to you; you are told on the call screen when their app is analysing the call.")
-        Text("• You can turn it off at any time. Calls work the same without it.")
-
-        Card { Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Enable deepfake detection", fontWeight = FontWeight.SemiBold)
-                Text("Off by default. Optional.", fontSize = 13.sp)
-            }
-            Switch(checked = analysis, onCheckedChange = { analysis = it })
-        } }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = understood, onCheckedChange = { understood = it })
-            Text("I have read and understand how my call data is handled.", Modifier.weight(1f))
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(32.dp))
+        Box(Modifier.size(80.dp).background(Color(0xFF0099FF), RoundedCornerShape(20.dp)), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_shield), contentDescription = "Logo", tint = Color.White, modifier = Modifier.size(48.dp))
         }
+        Spacer(Modifier.height(24.dp))
+        Text("Welcome to\nTrueVoice", fontSize = 28.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, lineHeight = 34.sp, color = Color(0xFF2C3E50))
+        Spacer(Modifier.height(32.dp))
+        
+        Box(Modifier.fillMaxWidth().background(Color(0xFFE3F2FD), RoundedCornerShape(12.dp)).padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_visibility), contentDescription = "Info", tint = Color(0xFF0099FF), modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(12.dp))
+                Text("Let's set up your protection in three easy steps.", color = Color(0xFF0077CC), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
+        }
+        
+        Spacer(Modifier.height(32.dp))
+        Text("System Permissions", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(16.dp))
+
+        PermissionCard(R.drawable.ic_mic, "Microphone Access", "Required to analyze incoming audio for deepfake patterns during calls.", true)
+        Spacer(Modifier.height(12.dp))
+        PermissionCard(R.drawable.ic_phone, "Phone Access", "Required to enable automated call forwarding to your secure VoIP number.", true)
+
+        Spacer(Modifier.height(48.dp))
         Button(
-            enabled = understood,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = { app.store.saveConsent(analysis); launcher.launch(perms) }
-        ) { Text("Continue") }
+            modifier = Modifier.fillMaxWidth().height(56.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3E5FC), contentColor = Color(0xFF0077CC)),
+            onClick = { launcher.launch(perms) }
+        ) { Text("Secure My Network →", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+fun PermissionCard(iconRes: Int, title: String, desc: String, checked: Boolean) {
+    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).background(Color(0xFFE3F2FD), RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
+                Icon(painterResource(iconRes), contentDescription = null, tint = Color(0xFF0099FF), modifier = Modifier.size(24.dp))
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 15.sp)
+                }
+                Spacer(Modifier.height(2.dp))
+                Box(Modifier.background(Color(0xFFF0F0F0), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                    Text("Required", fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(desc, fontSize = 12.sp, color = Color.Gray, lineHeight = 16.sp)
+            }
+            Spacer(Modifier.width(16.dp))
+            if (checked) {
+                Box(Modifier.size(24.dp).background(Color(0xFF0099FF), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_visibility_off), contentDescription = "Checked", tint = Color.White, modifier = Modifier.size(14.dp))
+                }
+            } else {
+                Box(Modifier.size(24.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(12.dp)))
+            }
+        }
     }
 }
 
 // ---------------------------------------------------------------- home / dialer
 @Composable
-private fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
+fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
     val cm = app.callManager
-    val online by cm.connected.collectAsStateWithLifecycle()
+    var selectedTab by remember { mutableIntStateOf(0) }
+    
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<UserHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
-    var enabled by remember { mutableStateOf(app.store.analysisEnabled) }
-    var confirm by remember { mutableStateOf(false) }
     val micGate = rememberMicGate()
+    val scope = rememberCoroutineScope()
 
-    // Debounced prefix search over unique display names.
+    val friends by remember(me.uid) { app.directory.friendsFlow(me.uid) }.collectAsStateWithLifecycle(emptyList())
+    val requests by remember(me.uid) { app.directory.friendRequestsFlow(me.uid) }.collectAsStateWithLifecycle(emptyList())
+
     LaunchedEffect(query) {
         searchError = null
         if (query.length < 2) { results = emptyList(); searching = false; return@LaunchedEffect }
@@ -146,53 +210,446 @@ private fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
         searching = false
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text("TrueVoice", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text("Signed in as ${me.displayName}  •  " + if (online) "online" else "connecting…")
-
-        OutlinedTextField(query, { query = it.trim().take(20) }, label = { Text("Search people by display name") },
-            singleLine = true, modifier = Modifier.fillMaxWidth(),
-            trailingIcon = { if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) })
-        searchError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        if (query.length >= 2 && !searching && results.isEmpty() && searchError == null) Text("No one found with that name.", fontSize = 13.sp)
-        results.forEach { hit ->
-            Card { Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(hit.displayName, Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                Button(enabled = online, onClick = { micGate { cm.placeCall(hit.uid, hit.displayName) } }) { Text("Call") }
-            } }
-        }
-
-        Card { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Deepfake detection", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                Switch(checked = enabled, onCheckedChange = { on ->
-                    if (on) confirm = true else { app.store.analysisEnabled = false; enabled = false }
-                })
+    Scaffold(
+        topBar = {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Box(Modifier.size(40.dp).background(Color(0xFF0099FF), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_shield), contentDescription = "Logo", tint = Color.White, modifier = Modifier.size(24.dp))
+                }
+                Text("TrueVoice", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50))
+                TextButton(onClick = { cm.disconnect(); app.store.clearSession(); app.auth.signOut() }) {
+                    Text("Logout", color = Color.Red, fontWeight = FontWeight.Bold)
+                }
             }
-            Text("When on, the other person's voice is analysed live by the detection server during calls you place. When you answer a call you choose \"with\" or \"without\" analysis for that call. Audio is not stored. The other person is told when analysis is in use.", fontSize = 13.sp)
-        } }
+        },
+        bottomBar = {
+            NavigationBar(containerColor = Color(0xFFF0F4F8)) {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(painterResource(R.drawable.ic_home), contentDescription = "Home") },
+                    label = { Text("Home", fontWeight = FontWeight.Bold) },
+                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF0099FF), selectedTextColor = Color(0xFF0099FF), indicatorColor = Color.Transparent)
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { 
+                        BadgedBox(badge = { if (requests.isNotEmpty()) Badge { Text(requests.size.toString()) } }) {
+                            Icon(painterResource(R.drawable.ic_notifications), contentDescription = "Notifications")
+                        }
+                    },
+                    label = { Text("Notifications") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = { Icon(painterResource(R.drawable.ic_person), contentDescription = "Profile") },
+                    label = { Text("Profile") }
+                )
+            }
+        }
+    ) { innerPadding ->
+        if (selectedTab == 2) {
+            ProfileTab(app, me, Modifier.padding(innerPadding))
+        } else {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(innerPadding).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                
+                if (selectedTab == 0) {
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it.trim().take(20) },
+                        placeholder = { Text("Search users by name", color = Color.Gray) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        trailingIcon = { if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
+                    )
+                    searchError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    if (query.length >= 2 && !searching && results.isEmpty() && searchError == null) {
+                        Text("No one found with that name.", fontSize = 13.sp, color = Color.Gray, modifier = Modifier.padding(top = 8.dp))
+                    }
 
-        TextButton(onClick = { cm.disconnect(); app.store.clearSession(); app.auth.signOut() }) { Text("Sign out") }
+                    Spacer(Modifier.height(32.dp))
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (query.isNotEmpty()) "Search Results" else "Friends", fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 16.sp)
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+
+                    if (query.isNotEmpty()) {
+                        if (results.isNotEmpty()) {
+                            results.forEach { hit ->
+                                SearchUserCard(
+                                    name = hit.displayName,
+                                    photoUrl = hit.photoUrl,
+                                    isFriend = friends.any { it.uid == hit.uid },
+                                    onCall = { micGate { cm.placeCall(hit.uid, hit.displayName) } },
+                                    onAddFriend = {
+                                        scope.launch {
+                                            runCatching { app.directory.sendFriendRequest(me.uid, me.displayName, hit.uid) }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        if (friends.isNotEmpty()) {
+                            friends.forEach { friend ->
+                                FriendCard(
+                                    name = friend.displayName,
+                                    photoUrl = friend.photoUrl,
+                                    onClick = { micGate { cm.placeCall(friend.uid, friend.displayName) } }
+                                )
+                            }
+                        } else {
+                            Text("Search for users to add friends and start a secure call.", color = Color.Gray, modifier = Modifier.padding(vertical = 16.dp))
+                        }
+                    }
+                } else if (selectedTab == 1) {
+                    Spacer(Modifier.height(16.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("Friend Requests", fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 16.sp)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    if (requests.isEmpty()) {
+                        Text("No new friend requests.", color = Color.Gray, modifier = Modifier.padding(vertical = 16.dp))
+                    } else {
+                        requests.forEach { req ->
+                            RequestCard(
+                                name = req.name,
+                                onAccept = {
+                                    scope.launch {
+                                        runCatching { app.directory.acceptFriendRequest(me.uid, me.displayName, app.auth.currentUser?.photoUrl?.toString(), req.uid, req.name, null) }
+                                    }
+                                },
+                                onDecline = {
+                                    scope.launch {
+                                        runCatching { app.directory.declineFriendRequest(me.uid, req.uid) }
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modifier) {
+    var editName by remember(me.displayName) { mutableStateOf(me.displayName) }
+    var photoUri by remember(me.photoUrl) { mutableStateOf<Uri?>(if (me.photoUrl != null) Uri.parse(me.photoUrl) else null) }
+    var newPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    var isSaving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var success by remember { mutableStateOf(false) }
+    var showEmailDialog by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) newPhotoUri = uri
     }
 
-    if (confirm) AlertDialog(
-        onDismissRequest = { confirm = false },
-        title = { Text("Allow voice analysis?") },
-        text = { Text("During calls, the other person's decoded voice will be sent over an encrypted connection to the detection server, in real time, so it can warn you about AI-generated voices. It is analysed live and not stored. The other person is told that call analysis is in use. You can turn this off at any time.") },
-        confirmButton = { TextButton(onClick = { app.store.analysisEnabled = true; enabled = true; confirm = false }) { Text("Allow") } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+    Column(modifier.fillMaxSize().padding(horizontal = 24.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(32.dp))
+        
+        Box(contentAlignment = Alignment.BottomEnd) {
+            Box(Modifier.size(100.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(50.dp)), contentAlignment = Alignment.Center) {
+                if (newPhotoUri != null || photoUri != null) {
+                    AsyncImage(
+                        model = newPhotoUri ?: photoUri,
+                        contentDescription = "Profile Photo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize().background(Color.Transparent, RoundedCornerShape(50.dp))
+                    )
+                } else {
+                    Icon(painterResource(R.drawable.ic_person), contentDescription = null, tint = Color.White, modifier = Modifier.size(60.dp))
+                }
+            }
+            IconButton(
+                onClick = { launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                modifier = Modifier.size(32.dp).background(Color.White, RoundedCornerShape(16.dp))
+            ) {
+                Icon(painterResource(R.drawable.ic_edit), contentDescription = "Edit Photo", tint = Color(0xFF0099FF), modifier = Modifier.size(18.dp))
+            }
+        }
+        
+        Spacer(Modifier.height(16.dp))
+        Text(me.displayName, fontWeight = FontWeight.Bold, fontSize = 24.sp, color = Color(0xFF2C3E50))
+        
+        Spacer(Modifier.height(32.dp))
+        
+        OutlinedTextField(
+            value = editName,
+            onValueChange = { editName = it.take(20) },
+            label = { Text("Display Name") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        )
+        
+        Spacer(Modifier.height(8.dp))
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+        if (success) { Text("Profile updated!", color = Color(0xFF00C853), fontSize = 13.sp) }
+        
+        Spacer(Modifier.height(24.dp))
+        
+        Button(
+            modifier = Modifier.height(48.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0099FF)),
+            enabled = !isSaving,
+            onClick = {
+                isSaving = true
+                error = null
+                success = false
+                scope.launch {
+                    runCatching {
+                        if (editName.equals(me.displayName, ignoreCase = true) && newPhotoUri == null) {
+                            success = true
+                            isSaving = false
+                            return@launch
+                        }
+
+                        var urlToSave = photoUri?.toString()
+                        if (newPhotoUri != null) {
+                            val bytes = context.contentResolver.openInputStream(newPhotoUri!!)?.use { it.readBytes() }
+                                ?: throw Exception("Could not read image")
+                            
+                            val path = "${me.uid}.jpg"
+                            val supabaseUrl = "https://dehtfdlbxrholqgglxsy.supabase.co"
+                            val supabaseKey = "sb_publishable_3CaOy4kmEtsgyemcb4EXaQ_AAeUxKJg"
+                            
+                            val request = Request.Builder()
+                                .url("$supabaseUrl/storage/v1/object/avatars/$path")
+                                .header("Authorization", "Bearer $supabaseKey")
+                                .header("apikey", supabaseKey)
+                                .post(bytes.toRequestBody("image/jpeg".toMediaTypeOrNull())) // POST instead of PUT for initial upload
+                                .build()
+                                
+                            var response = withContext(Dispatchers.IO) { Net.client.newCall(request).execute() }
+                            
+                            // If 400 (already exists), try PUT instead to overwrite
+                            if (response.code == 400) {
+                                val putRequest = Request.Builder()
+                                    .url("$supabaseUrl/storage/v1/object/avatars/$path")
+                                    .header("Authorization", "Bearer $supabaseKey")
+                                    .header("apikey", supabaseKey)
+                                    .put(bytes.toRequestBody("image/jpeg".toMediaTypeOrNull()))
+                                    .build()
+                                response = withContext(Dispatchers.IO) { Net.client.newCall(putRequest).execute() }
+                            }
+                            
+                            if (!response.isSuccessful) {
+                                throw Exception("Failed to upload: ${response.code} ${response.body?.string()}")
+                            }
+                            
+                            urlToSave = "$supabaseUrl/storage/v1/object/public/avatars/$path?t=${System.currentTimeMillis()}"
+                        }
+                        app.directory.updateProfile(me.uid, editName, urlToSave)
+                        val profileUpdates = userProfileChangeRequest {
+                            displayName = editName
+                            if (urlToSave != null) this.photoUri = Uri.parse(urlToSave)
+                        }
+                        app.auth.currentUser?.updateProfile(profileUpdates)?.await()
+                        app.auth.currentUser?.reload()?.await()
+                        app.auth.refresh()
+                        photoUri = if (urlToSave != null) Uri.parse(urlToSave) else null
+                        newPhotoUri = null
+                    }.onSuccess {
+                        success = true
+                    }.onFailure {
+                        error = it.message ?: "Failed to update profile. Make sure Firebase Storage is enabled."
+                    }
+                    isSaving = false
+                }
+            }
+        ) {
+            if (isSaving) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+            else Text("Save Changes", fontWeight = FontWeight.Bold, color = Color.White)
+        }
+        
+        Spacer(Modifier.height(16.dp))
+        
+        OutlinedButton(
+            modifier = Modifier.height(48.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            onClick = { showEmailDialog = true }
+        ) { Text("Change Email", color = Color(0xFF0099FF), fontWeight = FontWeight.Bold) }
+        
+        Spacer(Modifier.height(24.dp))
+    }
+    
+    if (showEmailDialog) {
+        ChangeEmailDialog(app.auth, onDismiss = { showEmailDialog = false })
+    }
+}
+
+@Composable
+fun ChangeEmailDialog(auth: com.truevoice.app.data.AuthRepository, onDismiss: () -> Unit) {
+    var newEmail by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var success by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Change Email") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (success) {
+                    Text("A verification link has been sent to your new email address. Please click it to complete the change, then sign in again.", color = Color(0xFF00C853))
+                } else {
+                    Text("To link a new email, we need to verify your current password.", fontSize = 13.sp, color = Color.Gray)
+                    OutlinedTextField(
+                        value = newEmail,
+                        onValueChange = { newEmail = it.trim() },
+                        label = { Text("New Email") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Current Password") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+                }
+            }
+        },
+        confirmButton = {
+            if (success) {
+                TextButton(onClick = { onDismiss(); auth.signOut() }) { Text("Sign Out") }
+            } else {
+                Button(
+                    enabled = !busy && newEmail.isNotEmpty() && password.isNotEmpty(),
+                    onClick = {
+                        busy = true; error = null
+                        scope.launch {
+                            auth.changeEmail(newEmail, password).onSuccess { success = true }.onFailure { error = it.message }
+                            busy = false
+                        }
+                    }
+                ) { Text(if (busy) "Sending..." else "Send Verification") }
+            }
+        },
+        dismissButton = {
+            if (!success) TextButton(onClick = onDismiss, enabled = !busy) { Text("Cancel") }
+        }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SearchUserCard(name: String, photoUrl: String?, isFriend: Boolean, onCall: () -> Unit, onAddFriend: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), 
+        shape = RoundedCornerShape(12.dp), 
+        colors = CardDefaults.cardColors(containerColor = Color.White), 
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
+                if (photoUrl != null) {
+                    AsyncImage(model = photoUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().background(Color.Transparent, RoundedCornerShape(24.dp)))
+                } else {
+                    Icon(painterResource(R.drawable.ic_person), contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                }
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 15.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(if (isFriend) "Friend" else "Not friend", color = Color.Gray, fontSize = 12.sp)
+            }
+            if (!isFriend) {
+                IconButton(onClick = onAddFriend) {
+                    Icon(painterResource(R.drawable.ic_add), contentDescription = "Add Friend", tint = Color(0xFF0099FF))
+                }
+            }
+            IconButton(onClick = onCall) {
+                Icon(painterResource(R.drawable.ic_phone), contentDescription = "Call", tint = Color(0xFF0099FF))
+            }
+        }
+    }
+}
+
+@Composable
+fun RequestCard(name: String, onAccept: () -> Unit, onDecline: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), 
+        shape = RoundedCornerShape(12.dp), 
+        colors = CardDefaults.cardColors(containerColor = Color.White), 
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_person), contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 15.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("Wants to be friends", color = Color.Gray, fontSize = 12.sp)
+            }
+            IconButton(onClick = onAccept) {
+                Icon(painterResource(R.drawable.ic_check), contentDescription = "Accept", tint = Color(0xFF00C853))
+            }
+            IconButton(onClick = onDecline) {
+                Icon(painterResource(R.drawable.ic_close), contentDescription = "Decline", tint = Color(0xFFD50000))
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FriendCard(name: String, photoUrl: String?, onClick: () -> Unit) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), 
+        shape = RoundedCornerShape(12.dp), 
+        colors = CardDefaults.cardColors(containerColor = Color.White), 
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
+                if (photoUrl != null) {
+                    AsyncImage(model = photoUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().background(Color.Transparent, RoundedCornerShape(24.dp)))
+                } else {
+                    Icon(painterResource(R.drawable.ic_person), contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                }
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 15.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("Tap to call", color = Color.Gray, fontSize = 12.sp)
+            }
+            Icon(painterResource(R.drawable.ic_phone), contentDescription = "Call", tint = Color(0xFF0099FF))
+        }
+    }
 }
 
 // ---------------------------------------------------------------- call screen
 @Composable
-private fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boolean) {
+fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boolean) {
     val micGate = rememberMicGate()
     val verdict by cm.analysis.collectAsStateWithLifecycle()
     val muted by cm.muted.collectAsStateWithLifecycle()
     val speaker by cm.speaker.collectAsStateWithLifecycle()
     val peerAnalysing by cm.peerAnalysing.collectAsStateWithLifecycle()
-    val peerName by cm.peerName.collectAsStateWithLifecycle()   // display name; state.peer is the uid
+    val peerName by cm.peerName.collectAsStateWithLifecycle()
 
     Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween) {
         when (state) {
@@ -242,19 +699,19 @@ private fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boole
     }
 }
 
-@Composable private fun Header(title: String, sub: String) {
+@Composable fun Header(title: String, sub: String) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 48.dp)) {
         Text(title, fontSize = 28.sp, fontWeight = FontWeight.Bold)
         if (sub.isNotEmpty()) Text(sub, fontSize = 20.sp)
     }
 }
 
-@Composable private fun HangUp(cm: CallManager) {
+@Composable fun HangUp(cm: CallManager) {
     Button(modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)),
         onClick = { cm.hangup() }) { Text("Hang up") }
 }
 
-@Composable private fun VerdictBanner(v: Verdict) {
+@Composable fun VerdictBanner(v: Verdict) {
     val (bg, text) = when (v) {
         is Verdict.Suspicious -> Color(0xFFB3261E) to "⚠ Possible AI-generated voice (${(v.score * 100).toInt()}%).\nDo not share codes, passwords or money."
         is Verdict.Clear -> Color(0xFF1B6B3A) to "No AI-generated voice detected"
@@ -266,5 +723,3 @@ private fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boole
         Text(text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
     }
 }
-
-@Composable private fun SectionTitle(t: String) = Text(t, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)

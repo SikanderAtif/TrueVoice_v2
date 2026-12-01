@@ -25,7 +25,7 @@ android {
         versionName = "1.0"
 
         // ---- CONFIGURE THESE (all must be TLS: https / wss) ----
-        buildConfigField("String", "DETECT_URL", "\"wss://3fhbbnwm-8000.asse.devtunnels.ms/stream\"")
+        buildConfigField("String", "DETECT_URL", "\"wss://3fhbbnwm-8000.asse.devtunnels.ms/ws/call\"")
         // Certificate pinning. Example: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         // Leave CERT_PIN empty ONLY for local development.
         buildConfigField("String", "PIN_HOST", "\"*.example.com\"")
@@ -69,8 +69,10 @@ dependencies {
     implementation(platform("com.google.firebase:firebase-bom:33.16.0"))
     implementation("com.google.firebase:firebase-auth")
     implementation("com.google.firebase:firebase-firestore")
+    implementation("com.google.firebase:firebase-storage")
     implementation("com.google.firebase:firebase-messaging")   // wake the app for incoming calls when it's closed
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
     // Prebuilt WebRTC for Android (check for the latest version)
     implementation("io.getstream:stream-webrtc-android:1.3.7")
+    implementation("io.coil-kt:coil-compose:2.6.0")
 }

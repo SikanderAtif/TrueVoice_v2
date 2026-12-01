@@ -1,6 +1,10 @@
 package com.truevoice.app.ui
 
 import android.util.Patterns
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -69,49 +73,63 @@ fun AuthScreen(auth: AuthRepository) {
     val emailOk = Patterns.EMAIL_ADDRESS.matcher(email).matches()
     val formOk = emailOk && if (signUp) pass.length >= MIN_PASSWORD && pass == confirm else pass.isNotEmpty()
 
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Spacer(Modifier.height(48.dp))
-        Text(if (signUp) "Create account" else "Sign in", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        if (signUp) Text("You'll verify your email, then pick a unique display name that people use to find and call you.")
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Spacer(Modifier.height(48.dp))
+            Text(if (signUp) "Create account" else "Sign in", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            if (signUp) Text("You'll verify your email, then pick a unique display name that people use to find and call you.")
 
-        OutlinedTextField(email, { email = it.trim(); error = null }, label = { Text("Email") }, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), modifier = Modifier.fillMaxWidth())
-        PasswordField(pass, { pass = it; error = null }, "Password",
-            supportingText = if (signUp) "At least $MIN_PASSWORD characters" else null)
-        if (signUp) {
-            val mismatch = confirm.isNotEmpty() && confirm != pass
-            PasswordField(confirm, { confirm = it; error = null }, "Confirm password",
-                isError = mismatch, supportingText = if (mismatch) "Passwords don't match" else null)
+            OutlinedTextField(email, { email = it.trim(); error = null }, label = { Text("Email") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), modifier = Modifier.fillMaxWidth())
+            PasswordField(pass, { pass = it; error = null }, "Password",
+                supportingText = if (signUp) "At least $MIN_PASSWORD characters" else null)
+            if (signUp) {
+                val mismatch = confirm.isNotEmpty() && confirm != pass
+                PasswordField(confirm, { confirm = it; error = null }, "Confirm password",
+                    isError = mismatch, supportingText = if (mismatch) "Passwords don't match" else null)
+            }
+
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            info?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+
+            Button(enabled = !busy && formOk, modifier = Modifier.fillMaxWidth(), onClick = {
+                busy = true; error = null; info = null
+                scope.launch {
+                    (if (signUp) auth.signUp(email, pass) else auth.signIn(email, pass))
+                        .onFailure { error = it.message }
+                    busy = false
+                }
+            }) { Text(when { busy && signUp -> "Creating account…"; busy -> "Signing in…"; signUp -> "Create account"; else -> "Sign in" }) }
+
+            if (!signUp) TextButton(enabled = !busy, onClick = {
+                if (!emailOk) { error = "Enter your email above first."; return@TextButton }
+                busy = true; error = null
+                scope.launch {
+                    auth.sendPasswordReset(email)
+                        .onSuccess { info = "If an account exists for $email, a password-reset link is on its way." }
+                        .onFailure { error = it.message }
+                    busy = false
+                }
+            }) { Text("Forgot password?") }
+
+            TextButton(enabled = !busy, onClick = { signUp = !signUp; error = null; info = null; confirm = "" }) {
+                Text(if (signUp) "Already have an account? Sign in" else "New to TrueVoice? Create an account")
+            }
         }
-
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        info?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
-
-        Button(enabled = !busy && formOk, modifier = Modifier.fillMaxWidth(), onClick = {
-            busy = true; error = null; info = null
-            scope.launch {
-                (if (signUp) auth.signUp(email, pass) else auth.signIn(email, pass))
-                    .onFailure { error = it.message }
-                busy = false
+        
+        if (busy) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.3f))
+                    .pointerInput(Unit) { detectTapGestures { } },
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
-        }) { Text(when { busy && signUp -> "Creating account…"; busy -> "Signing in…"; signUp -> "Create account"; else -> "Sign in" }) }
-
-        if (!signUp) TextButton(enabled = !busy, onClick = {
-            if (!emailOk) { error = "Enter your email above first."; return@TextButton }
-            busy = true; error = null
-            scope.launch {
-                auth.sendPasswordReset(email)
-                    .onSuccess { info = "If an account exists for $email, a password-reset link is on its way." }
-                    .onFailure { error = it.message }
-                busy = false
-            }
-        }) { Text("Forgot password?") }
-
-        TextButton(enabled = !busy, onClick = { signUp = !signUp; error = null; info = null; confirm = "" }) {
-            Text(if (signUp) "Already have an account? Sign in" else "New to TrueVoice? Create an account")
         }
     }
 }
