@@ -30,14 +30,18 @@ class TrueVoiceApp : Application() {
         super.onCreate()
         store = SecureStore(this)
         directory = UserDirectory()
-        auth = AuthRepository(directory)
+        auth = AuthRepository(directory, store)
         Notifier.createChannels(this)
         callManager = CallManager(this, store, auth, directory)
 
         appScope.launch { auth.refresh() }
         // Only go online for calls once the account is verified and has a display name.
         appScope.launch {
+            var wasReady = false
             auth.stage.collect { s ->
+                // Went from signed in to signed out (e.g. the account signed in on another device): go offline.
+                if (s is AuthStage.SignedOut && wasReady) { callManager.disconnect(); store.clearSession() }
+                wasReady = s is AuthStage.Ready
                 if (s !is AuthStage.Ready) return@collect
                 callManager.connect()
                 // Lets the ringCallee Cloud Function wake this phone when the app is closed.

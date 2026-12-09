@@ -69,6 +69,7 @@ fun AuthScreen(auth: AuthRepository) {
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val notice by auth.notice.collectAsState()
 
     val emailOk = Patterns.EMAIL_ADDRESS.matcher(email).matches()
     val formOk = emailOk && if (signUp) pass.length >= MIN_PASSWORD && pass == confirm else pass.isNotEmpty()
@@ -81,6 +82,7 @@ fun AuthScreen(auth: AuthRepository) {
             Spacer(Modifier.height(48.dp))
             Text(if (signUp) "Create account" else "Sign in", fontSize = 26.sp, fontWeight = FontWeight.Bold)
             if (signUp) Text("You'll verify your email, then pick a unique display name that people use to find and call you.")
+            notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
             OutlinedTextField(email, { email = it.trim(); error = null }, label = { Text("Email") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), modifier = Modifier.fillMaxWidth())

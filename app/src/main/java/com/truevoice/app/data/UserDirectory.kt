@@ -99,7 +99,7 @@ class UserDirectory {
             .get().await().documents.mapNotNull { d ->
                 val uid = d.getString("uid") ?: return@mapNotNull null
                 val n = d.getString("displayName") ?: return@mapNotNull null
-                val photoUrl = d.getString("photoUrl")
+                val photoUrl = d.getString("photoUrl")?.takeIf { it.isNotBlank() }
                 names[uid] = n
                 UserHit(uid, n, photoUrl)
             }
@@ -164,7 +164,7 @@ class UserDirectory {
             val realUser = users.document(friendUid).get().await()
             if (!realUser.exists()) continue
             val realName = realUser.getString("displayName") ?: continue
-            val realPhoto = realUser.getString("photoUrl")
+            val realPhoto = realUser.getString("photoUrl")?.takeIf { it.isNotBlank() }
             
             val currentName = doc.getString("name")
             val currentPhoto = doc.getString("photoUrl")
@@ -183,7 +183,7 @@ class UserDirectory {
     fun friendsFlow(myUid: String): Flow<List<UserHit>> = callbackFlow {
         val listener = users.document(myUid).collection("friends").addSnapshotListener { snap, _ ->
             if (snap != null) {
-                val list = snap.documents.mapNotNull { d -> UserHit(d.id, d.getString("name") ?: "", d.getString("photoUrl")) }
+                val list = snap.documents.mapNotNull { d -> UserHit(d.id, d.getString("name") ?: "", d.getString("photoUrl")?.takeIf { it.isNotBlank() }) }
                 trySend(list)
             }
         }

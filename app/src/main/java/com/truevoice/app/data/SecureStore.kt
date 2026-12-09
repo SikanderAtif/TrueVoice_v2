@@ -33,6 +33,11 @@ class SecureStore(ctx: Context) {
         get() = prefs.getBoolean("analysis", false)
         set(v) = prefs.edit().putBoolean("analysis", v).putLong("analysis_changed_at", System.currentTimeMillis()).apply()
 
+    /** Id of this device's sign-in session; must match sessions/{uid}.id or the device is signed out. */
+    var sessionId: String?
+        get() = prefs.getString("session_id", null)
+        set(v) { prefs.edit().apply { if (v == null) remove("session_id") else putString("session_id", v) }.apply() }
+
     fun saveConsent(analysis: Boolean) {
         prefs.edit()
             .putInt("consent_v", CONSENT_VERSION)

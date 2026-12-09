@@ -42,6 +42,7 @@ import com.truevoice.app.call.CallManager
 import com.truevoice.app.call.CallState
 import com.truevoice.app.call.Verdict
 import com.truevoice.app.data.AuthStage
+import com.truevoice.app.data.AvatarStorage
 import com.truevoice.app.net.Net
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.Request
@@ -359,7 +360,7 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
                                     name = req.name,
                                     onAccept = {
                                         scope.launch {
-                                            runCatching { app.directory.acceptFriendRequest(me.uid, me.displayName, app.auth.currentUser?.photoUrl?.toString(), req.uid, req.name, null) }
+                                            runCatching { app.directory.acceptFriendRequest(me.uid, me.displayName, me.photoUrl, req.uid, req.name, null) }
                                         }
                                     },
                                     onDecline = {
@@ -457,7 +458,10 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
                 success = false
                 scope.launch {
                     runCatching {
-                        if (editName.equals(me.displayName, ignoreCase = true) && newPhotoUri == null) {
+                        // "Remove Photo" only clears local state, so it must count as a change too;
+                        // otherwise Save exits here, nothing is persisted, and the old photo comes back.
+                        val removingPhoto = photoUri == null && newPhotoUri == null && me.photoUrl != null
+                        if (editName.equals(me.displayName, ignoreCase = true) && newPhotoUri == null && !removingPhoto) {
                             success = true
                             isSaving = false
                             return@launch
@@ -468,39 +472,14 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
                             val bytes = context.contentResolver.openInputStream(newPhotoUri!!)?.use { it.readBytes() }
                                 ?: throw Exception("Could not read image")
 
-                            val path = "${me.uid}.jpg"
-                            val supabaseUrl = "https://dehtfdlbxrholqgglxsy.supabase.co"
-                            val supabaseKey = "sb_publishable_3CaOy4kmEtsgyemcb4EXaQ_AAeUxKJg"
-
-                            val request = Request.Builder()
-                                .url("$supabaseUrl/storage/v1/object/avatars/$path")
-                                .header("Authorization", "Bearer $supabaseKey")
-                                .header("apikey", supabaseKey)
-                                .post(bytes.toRequestBody("image/jpeg".toMediaTypeOrNull())) // POST instead of PUT for initial upload
-                                .build()
-
-                            var response = withContext(Dispatchers.IO) { Net.client.newCall(request).execute() }
-
-                            // If 400 (already exists), try PUT instead to overwrite
-                            if (response.code == 400) {
-                                val putRequest = Request.Builder()
-                                    .url("$supabaseUrl/storage/v1/object/avatars/$path")
-                                    .header("Authorization", "Bearer $supabaseKey")
-                                    .header("apikey", supabaseKey)
-                                    .put(bytes.toRequestBody("image/jpeg".toMediaTypeOrNull()))
-                                    .build()
-                                response = withContext(Dispatchers.IO) { Net.client.newCall(putRequest).execute() }
-                            }
-
-                            if (!response.isSuccessful) {
-                                throw Exception("Failed to upload: ${response.code} ${response.body?.string()}")
-                            }
-
-                            urlToSave = "$supabaseUrl/storage/v1/object/public/avatars/$path?t=${System.currentTimeMillis()}"
+                            val type = context.contentResolver.getType(newPhotoUri!!) ?: "image/jpeg"
+                            urlToSave = AvatarStorage.upload(bytes, type)
                         }
                         // Only wipe if they had a photo originally and now have none
                         val clearPhoto = (photoUri == null && newPhotoUri == null)
                         app.directory.updateProfile(me.uid, editName, urlToSave, clearPhoto)
+                        // Also remove the old file from storage; the profile is already cleared, so a failure here is not fatal.
+                        if (clearPhoto && me.photoUrl != null) runCatching { AvatarStorage.delete() }
                         val profileUpdates = userProfileChangeRequest {
                             displayName = editName
                             if (clearPhoto) this.photoUri = null else if (urlToSave != null) this.photoUri = Uri.parse(urlToSave)
