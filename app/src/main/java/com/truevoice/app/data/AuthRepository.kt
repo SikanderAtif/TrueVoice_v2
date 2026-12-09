@@ -63,7 +63,10 @@ class AuthRepository(private val directory: UserDirectory) {
         // The ID token only carries email_verified=true after a refresh; Firestore rules depend on it.
         if (user.getIdToken(false).await().claims["email_verified"] != true) user.getIdToken(true).await()
         val name = directory.myName(user.uid) ?: return AuthStage.NeedsName
-        return AuthStage.Ready(user.uid, name, user.photoUrl?.toString())
+        val photoUrl = directory.myPhotoUrl(user.uid)
+        val finalPhoto = if (photoUrl == "") null else (photoUrl ?: user.photoUrl?.toString())
+        android.util.Log.d("TrueVoice", "refresh(): Firestore photoUrl=$photoUrl, Firebase user photoUrl=${user.photoUrl}, final=$finalPhoto")
+        return AuthStage.Ready(user.uid, name, finalPhoto)
     }
 
     suspend fun signUp(email: String, password: String): Result<Unit> = runCatching {

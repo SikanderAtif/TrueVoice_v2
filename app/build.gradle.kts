@@ -71,6 +71,7 @@ dependencies {
     implementation("com.google.firebase:firebase-firestore")
     implementation("com.google.firebase:firebase-storage")
     implementation("com.google.firebase:firebase-messaging")   // wake the app for incoming calls when it's closed
+    implementation("com.google.android.gms:play-services-auth:21.2.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
     // Prebuilt WebRTC for Android (check for the latest version)
     implementation("io.getstream:stream-webrtc-android:1.3.7")

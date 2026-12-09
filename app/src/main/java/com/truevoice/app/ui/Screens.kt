@@ -104,7 +104,7 @@ fun rememberMicGate(): (() -> Unit) -> Unit {
 fun OnboardingScreen(app: TrueVoiceApp, onDone: () -> Unit) {
     var micGranted by remember { mutableStateOf(false) }
     var phoneGranted by remember { mutableStateOf(false) }
-    
+
     val perms = buildList {
         add(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
@@ -124,7 +124,7 @@ fun OnboardingScreen(app: TrueVoiceApp, onDone: () -> Unit) {
         Spacer(Modifier.height(24.dp))
         Text("Welcome to\nTrueVoice", fontSize = 28.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, lineHeight = 34.sp, color = Color(0xFF2C3E50))
         Spacer(Modifier.height(32.dp))
-        
+
         Box(Modifier.fillMaxWidth().background(Color(0xFFE3F2FD), RoundedCornerShape(12.dp)).padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(painterResource(R.drawable.ic_visibility), contentDescription = "Info", tint = Color(0xFF0099FF), modifier = Modifier.size(20.dp))
@@ -132,7 +132,7 @@ fun OnboardingScreen(app: TrueVoiceApp, onDone: () -> Unit) {
                 Text("Let's set up your protection in three easy steps.", color = Color(0xFF0077CC), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             }
         }
-        
+
         Spacer(Modifier.height(32.dp))
         Text("System Permissions", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), modifier = Modifier.fillMaxWidth())
         Spacer(Modifier.height(16.dp))
@@ -188,7 +188,7 @@ fun PermissionCard(iconRes: Int, title: String, desc: String, checked: Boolean) 
 fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
     val cm = app.callManager
     var selectedTab by remember { mutableIntStateOf(0) }
-    
+
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<UserHit>>(emptyList()) }
     var searching by remember { mutableStateOf(false) }
@@ -198,7 +198,10 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
 
     val friends by remember(me.uid) { app.directory.friendsFlow(me.uid) }.collectAsStateWithLifecycle(emptyList())
     val requests by remember(me.uid) { app.directory.friendRequestsFlow(me.uid) }.collectAsStateWithLifecycle(emptyList())
+    val sentReqs by remember(me.uid) { app.directory.sentRequestsFlow(me.uid) }.collectAsStateWithLifecycle(emptySet())
+    var viewingUser by remember { mutableStateOf<com.truevoice.app.data.UserHit?>(null) }
 
+    val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(query) {
         searchError = null
         if (query.length < 2) { results = emptyList(); searching = false; return@LaunchedEffect }
@@ -210,7 +213,22 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
         searching = false
     }
 
-    Scaffold(
+    val viewing = viewingUser
+    if (viewing != null) {
+        val isFriend = friends.any { it.uid == viewing.uid }
+        val isPending = sentReqs.contains(viewing.uid)
+        OtherUserProfileScreen(
+            user = viewing,
+            isFriend = isFriend,
+            isPending = isPending,
+            onBack = { viewingUser = null },
+            onAddFriend = { scope.launch { runCatching { app.directory.sendFriendRequest(me.uid, me.displayName, viewing.uid) } } },
+            onCancelRequest = { scope.launch { runCatching { app.directory.cancelFriendRequest(me.uid, viewing.uid) } } },
+            onRemoveFriend = { scope.launch { runCatching { app.directory.removeFriend(me.uid, viewing.uid) } } },
+            onCall = { micGate { cm.placeCall(viewing.uid, viewing.displayName) } },
+            onMessage = { android.widget.Toast.makeText(ctx, "Messaging coming soon", android.widget.Toast.LENGTH_SHORT).show() }
+        )
+    } else Scaffold(
         topBar = {
             Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Box(Modifier.size(40.dp).background(Color(0xFF0099FF), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
@@ -234,7 +252,7 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    icon = { 
+                    icon = {
                         BadgedBox(badge = { if (requests.isNotEmpty()) Badge { Text(requests.size.toString()) } }) {
                             Icon(painterResource(R.drawable.ic_notifications), contentDescription = "Notifications")
                         }
@@ -253,89 +271,109 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
         if (selectedTab == 2) {
             ProfileTab(app, me, Modifier.padding(innerPadding))
         } else {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(innerPadding).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                
-                if (selectedTab == 0) {
-                    Spacer(Modifier.height(16.dp))
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it.trim().take(20) },
-                        placeholder = { Text("Search users by name", color = Color.Gray) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        trailingIcon = { if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
-                    )
-                    searchError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    if (query.length >= 2 && !searching && results.isEmpty() && searchError == null) {
-                        Text("No one found with that name.", fontSize = 13.sp, color = Color.Gray, modifier = Modifier.padding(top = 8.dp))
+            var isRefreshing by remember { mutableStateOf(false) }
+            @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+            androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    isRefreshing = true
+                    scope.launch {
+                        runCatching { app.directory.syncFriendsProfiles(me.uid) }.onFailure { android.util.Log.e("PTR", "Error syncing", it) }
+                        isRefreshing = false
                     }
+                },
+                modifier = Modifier.fillMaxSize().padding(innerPadding)
+            ) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
 
-                    Spacer(Modifier.height(32.dp))
+                    if (selectedTab == 0) {
+                        Spacer(Modifier.height(16.dp))
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it.trim().take(20) },
+                            placeholder = { Text("Search users by name", color = Color.Gray) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            trailingIcon = { if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
+                        )
+                        searchError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                        if (query.length >= 2 && !searching && results.isEmpty() && searchError == null) {
+                            Text("No one found with that name.", fontSize = 13.sp, color = Color.Gray, modifier = Modifier.padding(top = 8.dp))
+                        }
 
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (query.isNotEmpty()) "Search Results" else "Friends", fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 16.sp)
-                    }
+                        Spacer(Modifier.height(32.dp))
 
-                    Spacer(Modifier.height(16.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (query.isNotEmpty()) "Search Results" else "Friends", fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 16.sp)
+                        }
 
-                    if (query.isNotEmpty()) {
-                        if (results.isNotEmpty()) {
-                            results.forEach { hit ->
-                                SearchUserCard(
-                                    name = hit.displayName,
-                                    photoUrl = hit.photoUrl,
-                                    isFriend = friends.any { it.uid == hit.uid },
-                                    onCall = { micGate { cm.placeCall(hit.uid, hit.displayName) } },
-                                    onAddFriend = {
+                        Spacer(Modifier.height(16.dp))
+
+                        if (query.isNotEmpty()) {
+                            if (results.isNotEmpty()) {
+                                results.forEach { hit ->
+                                    SearchUserCard(
+                                        name = hit.displayName,
+                                        photoUrl = hit.photoUrl,
+                                        isFriend = friends.any { it.uid == hit.uid },
+                                        isPending = sentReqs.contains(hit.uid),
+                                        onClick = { viewingUser = hit },
+                                        onAddFriend = {
+                                            scope.launch {
+                                                runCatching { app.directory.sendFriendRequest(me.uid, me.displayName, hit.uid) }
+                                            }
+                                        },
+                                        onCancelRequest = {
+                                            scope.launch {
+                                                runCatching { app.directory.cancelFriendRequest(me.uid, hit.uid) }
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        } else {
+                            if (friends.isNotEmpty()) {
+                                friends.forEach { friend ->
+                                    FriendCard(
+                                        name = friend.displayName,
+                                        photoUrl = friend.photoUrl,
+                                        onClick = { viewingUser = friend }
+                                    )
+                                }
+                            } else {
+                                Text("Search for users to add friends and start a secure call.", color = Color.Gray, modifier = Modifier.padding(vertical = 16.dp))
+                            }
+                        }
+                    } else if (selectedTab == 1) {
+                        Spacer(Modifier.height(16.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("Friend Requests", fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 16.sp)
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        if (requests.isEmpty()) {
+                            Text("No new friend requests.", color = Color.Gray, modifier = Modifier.padding(vertical = 16.dp))
+                        } else {
+                            requests.forEach { req ->
+                                RequestCard(
+                                    name = req.name,
+                                    onAccept = {
                                         scope.launch {
-                                            runCatching { app.directory.sendFriendRequest(me.uid, me.displayName, hit.uid) }
+                                            runCatching { app.directory.acceptFriendRequest(me.uid, me.displayName, app.auth.currentUser?.photoUrl?.toString(), req.uid, req.name, null) }
+                                        }
+                                    },
+                                    onDecline = {
+                                        scope.launch {
+                                            runCatching { app.directory.declineFriendRequest(me.uid, req.uid) }
                                         }
                                     }
                                 )
                             }
                         }
-                    } else {
-                        if (friends.isNotEmpty()) {
-                            friends.forEach { friend ->
-                                FriendCard(
-                                    name = friend.displayName,
-                                    photoUrl = friend.photoUrl,
-                                    onClick = { micGate { cm.placeCall(friend.uid, friend.displayName) } }
-                                )
-                            }
-                        } else {
-                            Text("Search for users to add friends and start a secure call.", color = Color.Gray, modifier = Modifier.padding(vertical = 16.dp))
-                        }
                     }
-                } else if (selectedTab == 1) {
-                    Spacer(Modifier.height(16.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Friend Requests", fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 16.sp)
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    if (requests.isEmpty()) {
-                        Text("No new friend requests.", color = Color.Gray, modifier = Modifier.padding(vertical = 16.dp))
-                    } else {
-                        requests.forEach { req ->
-                            RequestCard(
-                                name = req.name,
-                                onAccept = {
-                                    scope.launch {
-                                        runCatching { app.directory.acceptFriendRequest(me.uid, me.displayName, app.auth.currentUser?.photoUrl?.toString(), req.uid, req.name, null) }
-                                    }
-                                },
-                                onDecline = {
-                                    scope.launch {
-                                        runCatching { app.directory.declineFriendRequest(me.uid, req.uid) }
-                                    }
-                                }
-                            )
-                        }
-                    }
+                    Spacer(Modifier.height(24.dp))
                 }
-                Spacer(Modifier.height(24.dp))
-            }
+            } // close PullToRefreshBox
         }
     }
 }
@@ -358,7 +396,7 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
 
     Column(modifier.fillMaxSize().padding(horizontal = 24.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(32.dp))
-        
+
         Box(contentAlignment = Alignment.BottomEnd) {
             Box(Modifier.size(100.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(50.dp)), contentAlignment = Alignment.Center) {
                 if (newPhotoUri != null || photoUri != null) {
@@ -379,12 +417,20 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
                 Icon(painterResource(R.drawable.ic_edit), contentDescription = "Edit Photo", tint = Color(0xFF0099FF), modifier = Modifier.size(18.dp))
             }
         }
-        
+        if (photoUri != null || newPhotoUri != null) {
+            Spacer(Modifier.height(8.dp))
+            TextButton(onClick = { photoUri = null; newPhotoUri = null }) {
+                Icon(painterResource(R.drawable.ic_close), null, tint = Color.Red, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Remove Photo", color = Color.Red, fontSize = 12.sp)
+            }
+        }
+
         Spacer(Modifier.height(16.dp))
         Text(me.displayName, fontWeight = FontWeight.Bold, fontSize = 24.sp, color = Color(0xFF2C3E50))
-        
+
         Spacer(Modifier.height(32.dp))
-        
+
         OutlinedTextField(
             value = editName,
             onValueChange = { editName = it.take(20) },
@@ -393,13 +439,13 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(12.dp)
         )
-        
+
         Spacer(Modifier.height(8.dp))
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
         if (success) { Text("Profile updated!", color = Color(0xFF00C853), fontSize = 13.sp) }
-        
+
         Spacer(Modifier.height(24.dp))
-        
+
         Button(
             modifier = Modifier.height(48.dp).fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
@@ -421,20 +467,20 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
                         if (newPhotoUri != null) {
                             val bytes = context.contentResolver.openInputStream(newPhotoUri!!)?.use { it.readBytes() }
                                 ?: throw Exception("Could not read image")
-                            
+
                             val path = "${me.uid}.jpg"
                             val supabaseUrl = "https://dehtfdlbxrholqgglxsy.supabase.co"
                             val supabaseKey = "sb_publishable_3CaOy4kmEtsgyemcb4EXaQ_AAeUxKJg"
-                            
+
                             val request = Request.Builder()
                                 .url("$supabaseUrl/storage/v1/object/avatars/$path")
                                 .header("Authorization", "Bearer $supabaseKey")
                                 .header("apikey", supabaseKey)
                                 .post(bytes.toRequestBody("image/jpeg".toMediaTypeOrNull())) // POST instead of PUT for initial upload
                                 .build()
-                                
+
                             var response = withContext(Dispatchers.IO) { Net.client.newCall(request).execute() }
-                            
+
                             // If 400 (already exists), try PUT instead to overwrite
                             if (response.code == 400) {
                                 val putRequest = Request.Builder()
@@ -445,22 +491,24 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
                                     .build()
                                 response = withContext(Dispatchers.IO) { Net.client.newCall(putRequest).execute() }
                             }
-                            
+
                             if (!response.isSuccessful) {
                                 throw Exception("Failed to upload: ${response.code} ${response.body?.string()}")
                             }
-                            
+
                             urlToSave = "$supabaseUrl/storage/v1/object/public/avatars/$path?t=${System.currentTimeMillis()}"
                         }
-                        app.directory.updateProfile(me.uid, editName, urlToSave)
+                        // Only wipe if they had a photo originally and now have none
+                        val clearPhoto = (photoUri == null && newPhotoUri == null)
+                        app.directory.updateProfile(me.uid, editName, urlToSave, clearPhoto)
                         val profileUpdates = userProfileChangeRequest {
                             displayName = editName
-                            if (urlToSave != null) this.photoUri = Uri.parse(urlToSave)
+                            if (clearPhoto) this.photoUri = null else if (urlToSave != null) this.photoUri = Uri.parse(urlToSave)
                         }
                         app.auth.currentUser?.updateProfile(profileUpdates)?.await()
                         app.auth.currentUser?.reload()?.await()
                         app.auth.refresh()
-                        photoUri = if (urlToSave != null) Uri.parse(urlToSave) else null
+                        photoUri = if (urlToSave != null) Uri.parse(urlToSave) else if (clearPhoto) null else photoUri
                         newPhotoUri = null
                     }.onSuccess {
                         success = true
@@ -474,18 +522,18 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
             if (isSaving) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
             else Text("Save Changes", fontWeight = FontWeight.Bold, color = Color.White)
         }
-        
+
         Spacer(Modifier.height(16.dp))
-        
+
         OutlinedButton(
             modifier = Modifier.height(48.dp).fillMaxWidth(),
             shape = RoundedCornerShape(12.dp),
             onClick = { showEmailDialog = true }
         ) { Text("Change Email", color = Color(0xFF0099FF), fontWeight = FontWeight.Bold) }
-        
+
         Spacer(Modifier.height(24.dp))
     }
-    
+
     if (showEmailDialog) {
         ChangeEmailDialog(app.auth, onDismiss = { showEmailDialog = false })
     }
@@ -551,11 +599,12 @@ fun ChangeEmailDialog(auth: com.truevoice.app.data.AuthRepository, onDismiss: ()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SearchUserCard(name: String, photoUrl: String?, isFriend: Boolean, onCall: () -> Unit, onAddFriend: () -> Unit) {
+fun SearchUserCard(name: String, photoUrl: String?, isFriend: Boolean, isPending: Boolean, onClick: () -> Unit, onAddFriend: () -> Unit, onCancelRequest: () -> Unit) {
     Card(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), 
-        shape = RoundedCornerShape(12.dp), 
-        colors = CardDefaults.cardColors(containerColor = Color.White), 
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -573,12 +622,15 @@ fun SearchUserCard(name: String, photoUrl: String?, isFriend: Boolean, onCall: (
                 Text(if (isFriend) "Friend" else "Not friend", color = Color.Gray, fontSize = 12.sp)
             }
             if (!isFriend) {
-                IconButton(onClick = onAddFriend) {
-                    Icon(painterResource(R.drawable.ic_add), contentDescription = "Add Friend", tint = Color(0xFF0099FF))
+                if (isPending) {
+                    IconButton(onClick = onCancelRequest) {
+                        Icon(painterResource(R.drawable.ic_pending), contentDescription = "Cancel Request", tint = Color.Gray)
+                    }
+                } else {
+                    IconButton(onClick = onAddFriend) {
+                        Icon(painterResource(R.drawable.ic_add), contentDescription = "Add Friend", tint = Color(0xFF0099FF))
+                    }
                 }
-            }
-            IconButton(onClick = onCall) {
-                Icon(painterResource(R.drawable.ic_phone), contentDescription = "Call", tint = Color(0xFF0099FF))
             }
         }
     }
@@ -587,9 +639,9 @@ fun SearchUserCard(name: String, photoUrl: String?, isFriend: Boolean, onCall: (
 @Composable
 fun RequestCard(name: String, onAccept: () -> Unit, onDecline: () -> Unit) {
     Card(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), 
-        shape = RoundedCornerShape(12.dp), 
-        colors = CardDefaults.cardColors(containerColor = Color.White), 
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -617,9 +669,9 @@ fun RequestCard(name: String, onAccept: () -> Unit, onDecline: () -> Unit) {
 fun FriendCard(name: String, photoUrl: String?, onClick: () -> Unit) {
     Card(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), 
-        shape = RoundedCornerShape(12.dp), 
-        colors = CardDefaults.cardColors(containerColor = Color.White), 
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -721,5 +773,72 @@ fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boolean) {
     }
     Box(Modifier.fillMaxWidth().background(bg, RoundedCornerShape(14.dp)).padding(18.dp)) {
         Text(text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+    }
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun OtherUserProfileScreen(
+    user: com.truevoice.app.data.UserHit,
+    isFriend: Boolean,
+    isPending: Boolean,
+    onBack: () -> Unit,
+    onAddFriend: () -> Unit,
+    onCancelRequest: () -> Unit,
+    onRemoveFriend: () -> Unit,
+    onCall: () -> Unit,
+    onMessage: () -> Unit
+) {
+    androidx.activity.compose.BackHandler(onBack = onBack)
+    androidx.compose.material3.Scaffold(
+        topBar = {
+            androidx.compose.material3.TopAppBar(
+                title = {},
+                navigationIcon = {
+                    androidx.compose.material3.IconButton(onClick = onBack) { androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_back), "Back") }
+                }
+            )
+        }
+    ) { innerPadding ->
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize().padding(innerPadding).padding(24.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.size(120.dp).background(androidx.compose.ui.graphics.Color(0xFFE0E0E0), androidx.compose.foundation.shape.RoundedCornerShape(60.dp)), contentAlignment = androidx.compose.ui.Alignment.Center) {
+                if (user.photoUrl != null) {
+                    coil.compose.AsyncImage(model = user.photoUrl, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = androidx.compose.ui.Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(60.dp)))
+                } else {
+                    androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_person), null, tint = androidx.compose.ui.graphics.Color.White, modifier = androidx.compose.ui.Modifier.size(70.dp))
+                }
+            }
+            androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(16.dp))
+            androidx.compose.material3.Text(user.displayName, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 24.sp, color = androidx.compose.ui.graphics.Color(0xFF2C3E50))
+            androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(32.dp))
+
+            if (isFriend) {
+                androidx.compose.material3.Button(onClick = onRemoveFriend, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFFD50000))) {
+                    androidx.compose.material3.Text("Remove Friend")
+                }
+            } else {
+                if (isPending) {
+                    androidx.compose.material3.Button(onClick = onCancelRequest, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF9E9E9E))) {
+                        androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_pending), contentDescription = null, modifier = androidx.compose.ui.Modifier.size(18.dp))
+                            androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.width(8.dp))
+                            androidx.compose.material3.Text("Cancel Request")
+                        }
+                    }
+                } else {
+                    androidx.compose.material3.Button(onClick = onAddFriend, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF0099FF))) {
+                        androidx.compose.material3.Text("Add Friend")
+                    }
+                }
+            }
+            androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(12.dp))
+            androidx.compose.material3.Button(onClick = onCall, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF00C853))) {
+                androidx.compose.material3.Text("Call")
+            }
+            androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(12.dp))
+            androidx.compose.material3.OutlinedButton(onClick = onMessage, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp)) {
+                androidx.compose.material3.Text("Message")
+            }
+        }
     }
 }

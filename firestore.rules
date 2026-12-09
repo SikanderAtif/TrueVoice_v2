@@ -81,7 +81,7 @@ service cloud.firestore {
     }
 
     match /users/{uid}/friendRequests/{senderUid} {
-      allow read, delete: if verified() && request.auth.uid == uid;
+      allow read, delete: if verified() && (request.auth.uid == uid || request.auth.uid == senderUid);
       allow create: if verified() && request.auth.uid == senderUid
         && request.resource.data.keys().hasAll(['from', 'name'])
         && request.resource.data.from == request.auth.uid
@@ -90,10 +90,16 @@ service cloud.firestore {
       allow update: if false;
     }
 
+    match /users/{uid}/sentRequests/{targetUid} {
+      allow read, delete: if verified() && (request.auth.uid == uid || request.auth.uid == targetUid);
+      allow create: if verified() && request.auth.uid == uid;
+      allow update: if false;
+    }
+
     match /users/{uid}/friends/{friendUid} {
       allow read: if verified() && request.auth.uid == uid;
       allow create, delete: if verified() && (request.auth.uid == uid || request.auth.uid == friendUid);
-      allow update: if false;
+      allow update: if verified() && request.auth.uid == uid;
     }
 
     // FCM push token for incoming-call alerts. Private to the owner; the Cloud Function reads it with admin access.

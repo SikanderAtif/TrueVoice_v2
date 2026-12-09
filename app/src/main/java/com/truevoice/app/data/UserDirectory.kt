@@ -2,7 +2,6 @@ package com.truevoice.app.data
 
 import com.google.firebase.Firebase
 import com.google.firebase.firestore.FieldPath
-import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.tasks.await
 import java.util.Locale
@@ -10,6 +9,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.tasks.await
 
 data class UserHit(val uid: String, val displayName: String, val photoUrl: String? = null)
 data class FriendRequest(val uid: String, val name: String)
@@ -47,10 +48,13 @@ class UserDirectory {
     suspend fun myName(uid: String): String? =
         users.document(uid).get().await().getString("displayName")?.also { names[uid] = it }
 
+    suspend fun myPhotoUrl(uid: String): String? =
+        users.document(uid).get().await().getString("photoUrl")
+
     suspend fun isAvailable(name: String): Boolean = !usernames.document(key(name)).get().await().exists()
 
     /** Atomically updates profile [name] for [uid] (and releases previous name if changed), plus photoUrl. */
-    suspend fun updateProfile(uid: String, name: String, photoUrl: String? = null) {
+    suspend fun updateProfile(uid: String, name: String, photoUrl: String? = null, clearPhoto: Boolean = false) {
         val key = key(name)
         val nameRef = usernames.document(key)
         val userRef = users.document(uid)
@@ -64,14 +68,19 @@ class UserDirectory {
                     if (existing.exists() && existing.getString("uid") != uid) throw NameTakenException()
                     if (oldKey != null) tx.delete(usernames.document(oldKey))
                     val newNameData = mutableMapOf<String, Any>("uid" to uid, "displayName" to name)
-                    photoUrl?.let { newNameData["photoUrl"] = it } ?: oldUser.getString("photoUrl")?.let { newNameData["photoUrl"] = it }
+                    if (photoUrl != null) newNameData["photoUrl"] = photoUrl
+                    else if (!clearPhoto) oldUser.getString("photoUrl")?.let { newNameData["photoUrl"] = it }
                     tx.set(nameRef, newNameData)
                 } else if (photoUrl != null) {
                     tx.update(nameRef, "photoUrl", photoUrl)
+                } else if (clearPhoto) {
+                    tx.update(nameRef, "photoUrl", "")
                 }
                 
                 val userData = mutableMapOf<String, Any>("displayName" to name, "displayNameLower" to key)
-                photoUrl?.let { userData["photoUrl"] = it } ?: oldUser.getString("photoUrl")?.let { userData["photoUrl"] = it }
+                if (photoUrl != null) userData["photoUrl"] = photoUrl
+                else if (clearPhoto) userData["photoUrl"] = ""
+                else oldUser.getString("photoUrl")?.let { userData["photoUrl"] = it }
                 tx.set(userRef, userData)
             }.await()
         } catch (e: FirebaseFirestoreException) {
@@ -105,9 +114,17 @@ class UserDirectory {
 
     // --- Friends and Requests ---
 
+    suspend fun cancelFriendRequest(myUid: String, targetUid: String) {
+        val batch = db.batch()
+        batch.delete(users.document(targetUid).collection("friendRequests").document(myUid))
+        batch.delete(users.document(myUid).collection("sentRequests").document(targetUid))
+        batch.commit().await()
+    }
     suspend fun sendFriendRequest(myUid: String, myName: String, targetUid: String) {
-        users.document(targetUid).collection("friendRequests").document(myUid)
-            .set(mapOf("from" to myUid, "name" to myName)).await()
+        val batch = db.batch()
+        batch.set(users.document(targetUid).collection("friendRequests").document(myUid), mapOf("from" to myUid, "name" to myName))
+        batch.set(users.document(myUid).collection("sentRequests").document(targetUid), mapOf("to" to targetUid))
+        batch.commit().await()
     }
 
     suspend fun acceptFriendRequest(myUid: String, myName: String, myPhotoUrl: String?, peerUid: String, peerName: String, peerPhotoUrl: String?) {
@@ -120,11 +137,47 @@ class UserDirectory {
         batch.set(users.document(myUid).collection("friends").document(peerUid), myData)
         batch.set(users.document(peerUid).collection("friends").document(myUid), peerData)
         batch.delete(users.document(myUid).collection("friendRequests").document(peerUid))
+        batch.delete(users.document(peerUid).collection("sentRequests").document(myUid))
         batch.commit().await()
     }
 
     suspend fun declineFriendRequest(myUid: String, peerUid: String) {
-        users.document(myUid).collection("friendRequests").document(peerUid).delete().await()
+        val batch = db.batch()
+        batch.delete(users.document(myUid).collection("friendRequests").document(peerUid))
+        batch.delete(users.document(peerUid).collection("sentRequests").document(myUid))
+        batch.commit().await()
+    }
+
+    suspend fun removeFriend(myUid: String, peerUid: String) {
+        val batch = db.batch()
+        batch.delete(users.document(myUid).collection("friends").document(peerUid))
+        batch.delete(users.document(peerUid).collection("friends").document(myUid))
+        batch.commit().await()
+    }
+
+    suspend fun syncFriendsProfiles(myUid: String) {
+        val friendsSnap = users.document(myUid).collection("friends").get().await()
+        val batch = db.batch()
+        var updates = 0
+        for (doc in friendsSnap.documents) {
+            val friendUid = doc.id
+            val realUser = users.document(friendUid).get().await()
+            if (!realUser.exists()) continue
+            val realName = realUser.getString("displayName") ?: continue
+            val realPhoto = realUser.getString("photoUrl")
+            
+            val currentName = doc.getString("name")
+            val currentPhoto = doc.getString("photoUrl")
+            
+            if (realName != currentName || realPhoto != currentPhoto) {
+                val data = mutableMapOf<String, Any>("name" to realName)
+                if (realPhoto != null) data["photoUrl"] = realPhoto
+                else data["photoUrl"] = com.google.firebase.firestore.FieldValue.delete()
+                batch.update(doc.reference, data)
+                updates++
+            }
+        }
+        if (updates > 0) batch.commit().await()
     }
 
     fun friendsFlow(myUid: String): Flow<List<UserHit>> = callbackFlow {
@@ -144,6 +197,15 @@ class UserDirectory {
                     FriendRequest(d.getString("from") ?: return@mapNotNull null, d.getString("name") ?: "")
                 }
                 trySend(list)
+            }
+        }
+        awaitClose { listener.remove() }
+    }
+
+    fun sentRequestsFlow(myUid: String): Flow<Set<String>> = callbackFlow {
+        val listener = users.document(myUid).collection("sentRequests").addSnapshotListener { snap, _ ->
+            if (snap != null) {
+                trySend(snap.documents.map { it.id }.toSet())
             }
         }
         awaitClose { listener.remove() }
