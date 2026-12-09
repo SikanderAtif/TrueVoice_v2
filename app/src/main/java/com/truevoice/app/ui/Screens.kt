@@ -201,6 +201,18 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
     val requests by remember(me.uid) { app.directory.friendRequestsFlow(me.uid) }.collectAsStateWithLifecycle(emptyList())
     val sentReqs by remember(me.uid) { app.directory.sentRequestsFlow(me.uid) }.collectAsStateWithLifecycle(emptySet())
     var viewingUser by remember { mutableStateOf<com.truevoice.app.data.UserHit?>(null) }
+    var chatWith by remember { mutableStateOf<com.truevoice.app.data.UserHit?>(null) }
+    val unread by remember(me.uid) { app.messenger.unreadCounts() }.collectAsStateWithLifecycle(emptyMap())
+
+    // A message notification was tapped: open that friend's chat once the friends list has loaded.
+    val openChatUid by app.openChat.collectAsStateWithLifecycle()
+    LaunchedEffect(openChatUid, friends) {
+        val uid = openChatUid ?: return@LaunchedEffect
+        val friend = friends.firstOrNull { it.uid == uid } ?: return@LaunchedEffect
+        viewingUser = friend
+        chatWith = friend
+        app.openChat.value = null
+    }
 
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(query) {
@@ -215,7 +227,16 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
     }
 
     val viewing = viewingUser
-    if (viewing != null) {
+    val chatPeer = chatWith
+    if (chatPeer != null) {
+        // Back returns to the friend's profile (or the friends list if the chat was opened from there).
+        ChatScreen(
+            messenger = app.messenger,
+            peer = friends.firstOrNull { it.uid == chatPeer.uid } ?: chatPeer,
+            isFriend = friends.any { it.uid == chatPeer.uid },
+            onBack = { chatWith = null }
+        )
+    } else if (viewing != null) {
         val isFriend = friends.any { it.uid == viewing.uid }
         val isPending = sentReqs.contains(viewing.uid)
         OtherUserProfileScreen(
@@ -227,7 +248,7 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
             onCancelRequest = { scope.launch { runCatching { app.directory.cancelFriendRequest(me.uid, viewing.uid) } } },
             onRemoveFriend = { scope.launch { runCatching { app.directory.removeFriend(me.uid, viewing.uid) } } },
             onCall = { micGate { cm.placeCall(viewing.uid, viewing.displayName) } },
-            onMessage = { android.widget.Toast.makeText(ctx, "Messaging coming soon", android.widget.Toast.LENGTH_SHORT).show() }
+            onMessage = { chatWith = viewing }
         )
     } else Scaffold(
         topBar = {
@@ -339,6 +360,7 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
                                     FriendCard(
                                         name = friend.displayName,
                                         photoUrl = friend.photoUrl,
+                                        unread = unread[friend.uid] ?: 0,
                                         onClick = { viewingUser = friend }
                                     )
                                 }
@@ -645,7 +667,7 @@ fun RequestCard(name: String, onAccept: () -> Unit, onDecline: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FriendCard(name: String, photoUrl: String?, onClick: () -> Unit) {
+fun FriendCard(name: String, photoUrl: String?, unread: Int = 0, onClick: () -> Unit) {
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
@@ -665,7 +687,15 @@ fun FriendCard(name: String, photoUrl: String?, onClick: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(name, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 15.sp)
                 Spacer(Modifier.height(4.dp))
-                Text("Tap to call", color = Color.Gray, fontSize = 12.sp)
+                if (unread > 0) {
+                    Text(if (unread == 1) "1 new message" else "$unread new messages", color = Color(0xFF0099FF), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                } else {
+                    Text("Tap to call or message", color = Color.Gray, fontSize = 12.sp)
+                }
+            }
+            if (unread > 0) {
+                Badge(containerColor = Color(0xFF0099FF)) { Text(if (unread > 99) "99+" else unread.toString(), color = Color.White) }
+                Spacer(Modifier.width(12.dp))
             }
             Icon(painterResource(R.drawable.ic_phone), contentDescription = "Call", tint = Color(0xFF0099FF))
         }
@@ -815,7 +845,7 @@ private fun OtherUserProfileScreen(
                 androidx.compose.material3.Text("Call")
             }
             androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(12.dp))
-            androidx.compose.material3.OutlinedButton(onClick = onMessage, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp)) {
+            androidx.compose.material3.OutlinedButton(onClick = onMessage, enabled = isFriend, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp)) {
                 androidx.compose.material3.Text("Message")
             }
         }

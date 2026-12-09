@@ -5,6 +5,7 @@ import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import com.truevoice.app.TrueVoiceApp
 import com.truevoice.app.data.PushTokens
+import com.truevoice.app.notify.MessageNotifier
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -25,6 +26,7 @@ class CallPushService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
+        if (message.data["type"] == "message") { showMessage(message.data); return }
         if (message.data["type"] != "call") return
         val cm = (application as TrueVoiceApp).callManager
         val st = cm.state.value
@@ -36,5 +38,20 @@ class CallPushService : FirebaseMessagingService() {
             withTimeoutOrNull(HANDOFF_TIMEOUT) { cm.state.first { it is CallState.Incoming } }
         }
         if (ringing == null) Notifier.cancelIncoming(this)   // offer expired or caller already hung up
+    }
+
+    /** New chat message from a friend (sent by the Vercel /api/message route). */
+    private fun showMessage(data: Map<String, String>) {
+        val me = FirebaseAuth.getInstance().currentUser ?: return   // signed out on this phone: ignore
+        val fromUid = data["fromUid"] ?: return
+        val messageId = data["messageId"] ?: return
+        if (fromUid == me.uid) return
+        MessageNotifier.show(
+            this, fromUid,
+            fromName = data["fromName"] ?: "New message",
+            text = data["text"] ?: "",
+            messageId = messageId,
+            timestamp = data["sentAt"]?.toLongOrNull() ?: System.currentTimeMillis()
+        )
     }
 }

@@ -8,7 +8,10 @@ import androidx.activity.compose.setContent
 import com.truevoice.app.ui.TrueVoiceRoot
 
 class MainActivity : ComponentActivity() {
-    companion object { const val EXTRA_INCOMING = "incoming" }
+    companion object {
+        const val EXTRA_INCOMING = "incoming"
+        const val EXTRA_CHAT_UID = "chat_uid"
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -27,6 +30,8 @@ class MainActivity : ComponentActivity() {
 
     /** Only show over the lock screen when launched by an incoming-call notification. */
     private fun applyIntent(i: Intent?) {
+        // Tapped a message notification: ask the home screen to open that friend's chat.
+        i?.getStringExtra(EXTRA_CHAT_UID)?.let { (application as TrueVoiceApp).openChat.value = it }
         if (i?.getBooleanExtra(EXTRA_INCOMING, false) == true) {
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
                 setShowWhenLocked(true)
