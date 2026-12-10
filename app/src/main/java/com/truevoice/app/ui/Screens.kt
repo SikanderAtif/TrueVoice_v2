@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -48,8 +47,9 @@ import com.truevoice.app.data.UserHit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** @param onMinimiseCall the activity unlocks the phone first if the call is showing over the lock screen. */
 @Composable
-fun TrueVoiceRoot(app: TrueVoiceApp) {
+fun TrueVoiceRoot(app: TrueVoiceApp, onMinimiseCall: () -> Unit = { app.callManager.setMinimised(true) }) {
     TrueVoiceTheme {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             val state by app.callManager.state.collectAsStateWithLifecycle()
@@ -57,8 +57,15 @@ fun TrueVoiceRoot(app: TrueVoiceApp) {
             var onboarded by remember { mutableStateOf(app.store.onboarded) }
             val scope = rememberCoroutineScope()
             val nav = remember((stage as? AuthStage.Ready)?.uid) { HomeNav() }   // fresh for each account
+            val minimised by app.callManager.minimised.collectAsStateWithLifecycle()
+            // A call can only be minimised into the main app, which has the header it is shown in.
+            val canMinimise = onboarded && stage is AuthStage.Ready
+            // A message notification was tapped during a call: make room for that chat.
+            val openChatUid by app.openChat.collectAsStateWithLifecycle()
+            LaunchedEffect(openChatUid) { if (openChatUid != null && canMinimise) onMinimiseCall() }
             when {
-                state !is CallState.Idle -> CallScreen(app.callManager, state, app.store.analysisEnabled)
+                state !is CallState.Idle && !(minimised && canMinimise) ->
+                    CallScreen(app.callManager, state, onMinimise = onMinimiseCall.takeIf { canMinimise })
                 !onboarded -> OnboardingScreen(app) { onboarded = true }
                 else -> when (val s = stage) {
                     AuthStage.Loading -> LoadingScreen()
@@ -68,7 +75,12 @@ fun TrueVoiceRoot(app: TrueVoiceApp) {
                     is AuthStage.Error -> AuthErrorScreen(s.message,
                         onRetry = { scope.launch { app.auth.refresh() } },
                         onSignOut = { app.auth.signOut() })
-                    is AuthStage.Ready -> HomeScreen(app, s, nav)
+                    is AuthStage.Ready -> {
+                        val inCall = state !is CallState.Idle
+                        CompositionLocalProvider(LocalCallBar provides if (inCall) ({ CallBar(app.callManager, state) }) else null) {
+                            HomeScreen(app, s, nav)
+                        }
+                    }
                 }
             }
         }
@@ -139,12 +151,12 @@ fun PermissionCard(iconRes: Int, title: String, desc: String) {
     BrandCard {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(48.dp).background(Brand.Ice, CircleShape), contentAlignment = Alignment.Center) {
-                Icon(painterResource(iconRes), contentDescription = null, tint = Brand.Blue, modifier = Modifier.size(24.dp))
+                Icon(painterResource(iconRes), contentDescription = null, tint = Brand.Accent, modifier = Modifier.size(24.dp))
             }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                Text("Required", fontSize = 12.sp, color = Brand.Blue, fontWeight = FontWeight.SemiBold)
+                Text("Required", fontSize = 12.sp, color = Brand.Accent, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
                 Text(desc, fontSize = 13.sp, color = Brand.Slate, lineHeight = 18.sp)
             }
@@ -172,6 +184,14 @@ internal fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready, nav: HomeNav) {
     var searching by remember { mutableStateOf(false) }
     var searchError by remember { mutableStateOf<String?>(null) }
     val micGate = rememberMicGate()
+    var askCall by remember { mutableStateOf<UserHit?>(null) }   // about to call them: with or without analysis?
+    val startCall = { user: UserHit ->
+        when (cm.state.value.peerUid) {
+            null -> askCall = user
+            user.uid -> cm.setMinimised(false)   // already talking to them: back to the call
+            else -> Toast.makeText(ctx, "You're already in a call with ${cm.peerName.value}.", Toast.LENGTH_SHORT).show()
+        }
+    }
     val scope = rememberCoroutineScope()
 
     val friends by remember(me.uid) { app.directory.friendsFlow(me.uid) }.collectAsStateWithLifecycle(emptyList())
@@ -230,7 +250,7 @@ internal fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready, nav: HomeNav) {
             isFriend = friends.any { it.uid == chatPeer.uid },
             draft = nav.drafts[chatPeer.uid].orEmpty(),
             onDraftChange = { nav.drafts[chatPeer.uid] = it },
-            onCall = { micGate { cm.placeCall(peer.uid, peer.displayName) } },
+            onCall = { startCall(peer) },
             onOpenProfile = { nav.open(Page.Profile(peer)) },
             onBack = nav::back
         )
@@ -245,14 +265,15 @@ internal fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready, nav: HomeNav) {
             onAddFriend = { scope.launch { runCatching { app.directory.sendFriendRequest(me.uid, me.displayName, viewing.uid) } } },
             onCancelRequest = { scope.launch { runCatching { app.directory.cancelFriendRequest(me.uid, viewing.uid) } } },
             onRemoveFriend = { scope.launch { runCatching { app.directory.removeFriend(me.uid, viewing.uid) } } },
-            onCall = { micGate { cm.placeCall(viewing.uid, viewing.displayName) } },
+            onCall = { startCall(viewing) },
             onMessage = { nav.open(Page.Chat(viewing)) }
         )
     } else Scaffold(
         containerColor = Brand.Mist,
         topBar = {
             BrandHeader {
-                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                // Hidden while the call bar is showing, so a mis-tap there can't log out and drop the call.
+                if (LocalCallBar.current == null) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     LogoTile(38.dp)
                     Spacer(Modifier.width(12.dp))
                     Text("TrueVoice", Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -284,15 +305,22 @@ internal fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready, nav: HomeNav) {
                     modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
                     shape = RoundedCornerShape(18.dp),
                     colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.White, unfocusedContainerColor = Color.White,
+                        focusedContainerColor = Brand.Card, unfocusedContainerColor = Brand.Card,
                         focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent
                     ),
-                    trailingIcon = { if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
+                                Icon(painterResource(R.drawable.ic_close), "Clear search", tint = Brand.Slate)
+                            }
+                        }
+                    }
                 )
             }
         },
         bottomBar = {
-            NavigationBar(containerColor = Color.White) {
+            NavigationBar(containerColor = Brand.Card) {
                 NavTab(selectedTab == TAB_HOME, "Home", R.drawable.ic_home) { nav.selectTab(TAB_HOME) }
                 NavTab(selectedTab == TAB_CHATS, "Chats", R.drawable.ic_chat, badge = conversations.sumOf { it.unread }) { nav.selectTab(TAB_CHATS) }
                 NavTab(selectedTab == TAB_NOTIFICATIONS, "Notifications", R.drawable.ic_notifications, badge = requests.size) { nav.selectTab(TAB_NOTIFICATIONS) }
@@ -402,6 +430,14 @@ internal fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready, nav: HomeNav) {
         }
     }
 
+    askCall?.let { user ->
+        StartCallDialog(
+            user,
+            onCall = { analyse -> askCall = null; micGate { cm.placeCall(user.uid, user.displayName, user.photoUrl, analyse) } },
+            onDismiss = { askCall = null }
+        )
+    }
+
     if (confirmDelete && !picked.isNullOrEmpty()) DeleteDialog(
         title = deleteChatsTitle(picked.size),
         text = "All messages will be permanently deleted from this phone. The other person keeps their copy.",
@@ -414,6 +450,22 @@ internal fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready, nav: HomeNav) {
         onDismiss = { confirmDelete = false }
     )
 }
+
+/** Asks the caller the same question the person answering gets. */
+@Composable
+private fun StartCallDialog(user: UserHit, onCall: (analyse: Boolean) -> Unit, onDismiss: () -> Unit) = AlertDialog(
+    onDismissRequest = onDismiss,
+    icon = { Avatar(user.displayName, user.photoUrl, 64.dp) },
+    title = { Text("Call ${user.displayName}?", fontSize = 20.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center) },
+    text = { Text("Analysis checks the other person's voice for AI generation. They will see that it is on. Your choice applies to this call only.") },
+    confirmButton = {
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            CallButton("Call with analysis", Brand.Success) { onCall(true) }
+            CallButton("Call without analysis", Brand.Ice, Brand.ChipText) { onCall(false) }
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    }
+)
 
 private fun deleteChatsTitle(n: Int) = if (n == 1) "Delete this chat?" else "Delete $n chats?"
 
@@ -429,7 +481,7 @@ private fun RowScope.NavTab(selected: Boolean, label: String, iconRes: Int, badg
         },
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
         colors = NavigationBarItemDefaults.colors(
-            selectedIconColor = Color.White, indicatorColor = Brand.Blue, selectedTextColor = Brand.Blue,
+            selectedIconColor = Color.White, indicatorColor = Brand.Blue, selectedTextColor = Brand.Accent,
             unselectedIconColor = Brand.Slate, unselectedTextColor = Brand.Slate
         )
     )
@@ -458,7 +510,7 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
             Avatar(me.displayName, newPhotoUri ?: photoUri, 112.dp, Modifier.border(4.dp, Brand.Ice, CircleShape))
             IconButton(
                 onClick = { launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                modifier = Modifier.size(40.dp).background(Brand.Blue, CircleShape).border(3.dp, Color.White, CircleShape)
+                modifier = Modifier.size(40.dp).background(Brand.Blue, CircleShape).border(3.dp, Brand.Card, CircleShape)
             ) {
                 Icon(painterResource(R.drawable.ic_edit), contentDescription = "Edit Photo", tint = Color.White, modifier = Modifier.size(18.dp))
             }
@@ -466,9 +518,9 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
         if (photoUri != null || newPhotoUri != null) {
             Spacer(Modifier.height(4.dp))
             TextButton(onClick = { photoUri = null; newPhotoUri = null }) {
-                Icon(painterResource(R.drawable.ic_close), null, tint = Brand.Danger, modifier = Modifier.size(16.dp))
+                Icon(painterResource(R.drawable.ic_close), null, tint = Brand.DangerText, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Remove Photo", color = Brand.Danger, fontSize = 13.sp)
+                Text("Remove Photo", color = Brand.DangerText, fontSize = 13.sp)
             }
         }
 
@@ -487,7 +539,7 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
 
         Spacer(Modifier.height(8.dp))
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
-        if (success) { Text("Profile updated!", color = Brand.Success, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
+        if (success) { Text("Profile updated!", color = Brand.SuccessText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
 
         Spacer(Modifier.height(16.dp))
 
@@ -541,8 +593,8 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
                 }
             }
         ) {
-            if (isSaving) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
-            else Text("Save Changes", fontWeight = FontWeight.Bold, color = Color.White)
+            if (isSaving) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            else Text("Save Changes", fontWeight = FontWeight.Bold)
         }
 
         Spacer(Modifier.height(12.dp))
@@ -576,7 +628,7 @@ fun ChangeEmailDialog(auth: com.truevoice.app.data.AuthRepository, onDismiss: ()
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (success) {
-                    Text("A verification link has been sent to your new email address. Please click it to complete the change, then sign in again.", color = Brand.Success)
+                    Text("A verification link has been sent to your new email address. Please click it to complete the change, then sign in again.", color = Brand.SuccessText)
                 } else {
                     Text("To link a new email, we need to verify your current password.", fontSize = 13.sp, color = Brand.Slate)
                     OutlinedTextField(
@@ -644,10 +696,10 @@ private fun TintedIconButton(iconRes: Int, label: String, tint: Color, onClick: 
 @Composable
 fun SearchUserCard(name: String, photoUrl: String?, isFriend: Boolean, isPending: Boolean, onClick: () -> Unit, onAddFriend: () -> Unit, onCancelRequest: () -> Unit) {
     val detail = when { isFriend -> "Friend"; isPending -> "Request sent"; else -> "Not friend" }
-    PersonCard(name, photoUrl, detail, if (isFriend) Brand.Success else Brand.Slate, onClick) {
+    PersonCard(name, photoUrl, detail, if (isFriend) Brand.SuccessText else Brand.Slate, onClick) {
         if (!isFriend) {
             if (isPending) TintedIconButton(R.drawable.ic_pending, "Cancel Request", Brand.Slate, onCancelRequest)
-            else TintedIconButton(R.drawable.ic_add, "Add Friend", Brand.Blue, onAddFriend)
+            else TintedIconButton(R.drawable.ic_add, "Add Friend", Brand.Accent, onAddFriend)
         }
     }
 }
@@ -655,64 +707,58 @@ fun SearchUserCard(name: String, photoUrl: String?, isFriend: Boolean, isPending
 @Composable
 fun RequestCard(name: String, onAccept: () -> Unit, onDecline: () -> Unit) {
     PersonCard(name, null, "Wants to be friends") {
-        TintedIconButton(R.drawable.ic_check, "Accept", Brand.Success, onAccept)
+        TintedIconButton(R.drawable.ic_check, "Accept", Brand.SuccessText, onAccept)
         Spacer(Modifier.width(8.dp))
-        TintedIconButton(R.drawable.ic_close, "Decline", Brand.Danger, onDecline)
+        TintedIconButton(R.drawable.ic_close, "Decline", Brand.DangerText, onDecline)
     }
 }
 
 @Composable
 fun FriendCard(name: String, photoUrl: String?, unread: Int = 0, onClick: () -> Unit) {
     val detail = when (unread) { 0 -> "Tap to call or message"; 1 -> "1 new message"; else -> "$unread new messages" }
-    PersonCard(name, photoUrl, detail, if (unread > 0) Brand.Blue else Brand.Slate, onClick) {
+    PersonCard(name, photoUrl, detail, if (unread > 0) Brand.Accent else Brand.Slate, onClick) {
         if (unread > 0) CountBadge(unread)
     }
 }
 
 // ---------------------------------------------------------------- call screen
+/** @param onMinimise shrinks the call into the app header; null when there is no main app to go to. */
 @Composable
-fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boolean) {
+fun CallScreen(cm: CallManager, state: CallState, onMinimise: (() -> Unit)? = null) {
     val micGate = rememberMicGate()
     val verdict by cm.analysis.collectAsStateWithLifecycle()
     val muted by cm.muted.collectAsStateWithLifecycle()
     val speaker by cm.speaker.collectAsStateWithLifecycle()
     val peerAnalysing by cm.peerAnalysing.collectAsStateWithLifecycle()
     val peerName by cm.peerName.collectAsStateWithLifecycle()
+    val photo by cm.peerPhoto.collectAsStateWithLifecycle()
+    val canMinimise = onMinimise != null && (state is CallState.Outgoing || state is CallState.Connecting || state is CallState.Active)
+    androidx.activity.compose.BackHandler(enabled = canMinimise) { onMinimise?.invoke() }
 
     CompositionLocalProvider(LocalContentColor provides Color.White) {
+    Box(Modifier.fillMaxSize().background(Brand.night).systemBarsPadding()) {
     Column(
-        Modifier.fillMaxSize().background(Brand.night).systemBarsPadding().padding(24.dp),
+        Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween
     ) {
         when (state) {
             is CallState.Incoming -> {
-                Header("Incoming call", peerName)
+                Header("Incoming call", peerName, photo)
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (state.peerAnalyses) {
                         Card(colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.14f), contentColor = Color.White)) { Text("$peerName's app analyses call audio live to detect AI-generated voices. Audio is not recorded or stored.", Modifier.padding(16.dp)) }
                     }
                     Text("Analysis checks the other person's voice for AI generation. Your choice below applies to this call only.", fontSize = 13.sp)
-                    val withA = { micGate { cm.accept(true) } }
-                    val withoutA = { micGate { cm.accept(false) } }
-                    if (defaultAnalysis) {
-                        CallButton("Answer with analysis", Brand.Success, withA)
-                        CallButton("Answer without analysis", Color.White.copy(alpha = 0.16f), withoutA)
-                    } else {
-                        CallButton("Answer without analysis", Brand.Success, withoutA)
-                        CallButton("Answer with analysis", Color.White.copy(alpha = 0.16f), withA)
-                    }
+                    CallButton("Answer with analysis", Brand.Success) { micGate { cm.accept(true) } }
+                    CallButton("Answer without analysis", Color.White.copy(alpha = 0.16f)) { micGate { cm.accept(false) } }
                     CallButton("Decline", Brand.Danger) { cm.reject() }
                 }
             }
-            is CallState.Outgoing -> { Header("Calling…", peerName); HangUp(cm) }
-            is CallState.Connecting -> { Header("Connecting…", peerName); HangUp(cm) }
+            is CallState.Outgoing -> { Header("Calling…", peerName, photo); HangUp(cm) }
+            is CallState.Connecting -> { Header("Connecting…", peerName, photo); HangUp(cm) }
             is CallState.Active -> {
-                var secs by remember { mutableLongStateOf(0L) }
-                LaunchedEffect(state.startedAt) {
-                    while (true) { secs = (SystemClock.elapsedRealtime() - state.startedAt) / 1000; delay(500) }
-                }
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(20.dp)) {
-                    Header("%02d:%02d".format(secs / 60, secs % 60), peerName)
+                    Header(rememberCallTime(state.startedAt), peerName, photo)
                     VerdictBanner(verdict)
                     if (peerAnalysing) Text("$peerName's app is also analysing this call for AI-generated voices (live, not stored).", fontSize = 13.sp)
                 }
@@ -732,14 +778,18 @@ fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boolean) {
             CallState.Idle -> Unit
         }
     }
+    if (canMinimise) IconButton(onClick = { onMinimise?.invoke() }, modifier = Modifier.align(Alignment.TopStart).padding(8.dp)) {
+        Icon(painterResource(R.drawable.ic_minimise), "Minimise call", tint = Color.White)
+    }
+    }
     }
 }
 
-@Composable fun Header(title: String, sub: String) {
+@Composable fun Header(title: String, sub: String, photo: String? = null) {
     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 40.dp)) {
         if (sub.isNotEmpty()) {
             Box(Modifier.size(148.dp).background(Color.White.copy(alpha = 0.10f), CircleShape), contentAlignment = Alignment.Center) {
-                Avatar(sub, null, 112.dp, Modifier.border(3.dp, Color.White, CircleShape))
+                Avatar(sub, photo, 112.dp, Modifier.border(3.dp, Color.White, CircleShape))
             }
             Spacer(Modifier.height(20.dp))
             Text(sub, fontSize = 28.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
@@ -749,10 +799,10 @@ fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boolean) {
     }
 }
 
-@Composable private fun CallButton(label: String, color: Color, onClick: () -> Unit) {
+@Composable private fun CallButton(label: String, color: Color, textColor: Color = Color.White, onClick: () -> Unit) {
     Button(
         modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(27.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.White), onClick = onClick
+        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = textColor), onClick = onClick
     ) { Text(label, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
 }
 
@@ -799,12 +849,12 @@ internal fun OtherUserProfileScreen(
             val shape = RoundedCornerShape(16.dp)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(onClick = onCall, modifier = Modifier.weight(1f).height(54.dp), shape = shape,
-                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Success)) { IconLabel(R.drawable.ic_phone, "Call") }
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Success, contentColor = Color.White)) { IconLabel(R.drawable.ic_phone, "Call") }
                 Button(onClick = onMessage, enabled = isFriend, modifier = Modifier.weight(1f).height(54.dp), shape = shape) { IconLabel(R.drawable.ic_chat, "Message") }
             }
             if (isFriend) {
                 OutlinedButton(onClick = onRemoveFriend, modifier = Modifier.fillMaxWidth().height(50.dp), shape = shape,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Brand.Danger)) { Text("Remove Friend", fontWeight = FontWeight.Bold) }
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Brand.DangerText)) { Text("Remove Friend", fontWeight = FontWeight.Bold) }
             } else {
                 Text("Add ${user.displayName} as a friend to send messages.", color = Brand.Slate, fontSize = 14.sp)
                 if (isPending) {

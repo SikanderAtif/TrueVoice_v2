@@ -43,6 +43,7 @@ class UserDirectory {
     private val users get() = db.collection("users")
     private val usernames get() = db.collection("usernames")
     private val names = ConcurrentHashMap<String, String>()   // uid -> displayName
+    private val photos = ConcurrentHashMap<String, String>()  // uid -> photoUrl, only people who have one
 
     /** My own display name, or null if I haven't picked one yet. */
     suspend fun myName(uid: String): String? =
@@ -101,11 +102,25 @@ class UserDirectory {
                 val n = d.getString("displayName") ?: return@mapNotNull null
                 val photoUrl = d.getString("photoUrl")?.takeIf { it.isNotBlank() }
                 names[uid] = n
+                cachePhoto(uid, photoUrl)
                 UserHit(uid, n, photoUrl)
             }
     }
 
     fun cachedName(uid: String): String? = names[uid]
+    fun cachedPhoto(uid: String): String? = photos[uid]
+
+    private fun cachePhoto(uid: String, url: String?) { if (url != null) photos[uid] = url else photos.remove(uid) }
+
+    /** Someone's current name and photo (one read), or null if it can't be loaded. */
+    suspend fun profileOf(uid: String): UserHit? = runCatching {
+        val d = users.document(uid).get().await()
+        val name = d.getString("displayName") ?: return@runCatching null
+        val photo = d.getString("photoUrl")?.takeIf { it.isNotBlank() }
+        names[uid] = name
+        cachePhoto(uid, photo)
+        UserHit(uid, name, photo)
+    }.getOrNull()
 
     /** Resolves a caller's uid to their display name (falls back to a neutral label). */
     suspend fun nameOf(uid: String): String =
@@ -184,6 +199,8 @@ class UserDirectory {
         val listener = users.document(myUid).collection("friends").addSnapshotListener { snap, _ ->
             if (snap != null) {
                 val list = snap.documents.mapNotNull { d -> UserHit(d.id, d.getString("name") ?: "", d.getString("photoUrl")?.takeIf { it.isNotBlank() }) }
+                // So a call from a friend shows their name and photo straight away.
+                list.forEach { f -> if (f.displayName.isNotEmpty()) names.putIfAbsent(f.uid, f.displayName); cachePhoto(f.uid, f.photoUrl) }
                 trySend(list)
             }
         }

@@ -6,7 +6,7 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
 /**
- * Keystore-backed encrypted prefs for local settings (consent record, analysis toggle, ICE config).
+ * Keystore-backed encrypted prefs for local settings (consent record, ICE config).
  * Account identity/tokens are owned by Firebase Auth (see [AuthRepository]), not stored here.
  */
 class SecureStore(ctx: Context) {
@@ -27,11 +27,6 @@ class SecureStore(ctx: Context) {
 
     /** True only if the user saw and accepted the CURRENT privacy notice. */
     val onboarded: Boolean get() = prefs.getInt("consent_v", 0) == CONSENT_VERSION
-
-    /** User opted in to streaming incoming call audio to the detection server. Off by default. */
-    var analysisEnabled: Boolean
-        get() = prefs.getBoolean("analysis", false)
-        set(v) = prefs.edit().putBoolean("analysis", v).putLong("analysis_changed_at", System.currentTimeMillis()).apply()
 
     /** Id of this device's sign-in session; must match sessions/{uid}.id or the device is signed out. */
     var sessionId: String?

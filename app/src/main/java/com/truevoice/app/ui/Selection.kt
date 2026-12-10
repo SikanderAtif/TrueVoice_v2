@@ -25,7 +25,7 @@ internal fun Set<String>.toggle(id: String): Set<String> = if (id in this) this 
 internal fun SelectionCircle(selected: Boolean, modifier: Modifier = Modifier) {
     Box(
         modifier.size(24.dp)
-            .background(if (selected) Brand.Blue else Color.White, CircleShape)
+            .background(if (selected) Brand.Blue else Brand.Card, CircleShape)
             .border(2.dp, if (selected) Color.White else Brand.Slate, CircleShape),
         contentAlignment = Alignment.Center
     ) {
@@ -54,11 +54,11 @@ internal fun SelectionHeader(count: Int, fontSize: TextUnit, onClose: () -> Unit
 internal fun DeleteDialog(title: String, text: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(painterResource(R.drawable.ic_delete), contentDescription = null, tint = Brand.Danger) },
+        icon = { Icon(painterResource(R.drawable.ic_delete), contentDescription = null, tint = Brand.DangerText) },
         title = { Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold) },
         text = { Text(text) },
         confirmButton = {
-            Button(onClick = onConfirm, colors = ButtonDefaults.buttonColors(containerColor = Brand.Danger)) { Text("Delete") }
+            Button(onClick = onConfirm, colors = ButtonDefaults.buttonColors(containerColor = Brand.Danger, contentColor = Color.White)) { Text("Delete") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )

@@ -99,7 +99,7 @@ private fun ChatRowCard(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         chatListTime(c.last.timestamp), fontSize = 12.sp,
-                        color = if (unread) Brand.Blue else Brand.Slate,
+                        color = if (unread) Brand.Accent else Brand.Slate,
                         fontWeight = if (unread) FontWeight.Bold else FontWeight.Normal
                     )
                 }
@@ -124,8 +124,8 @@ private fun ChatRowCard(
 private fun StatusIcon(status: MessageStatus) {
     val (icon, label, tint) = when (status) {
         MessageStatus.SENDING -> Triple(R.drawable.ic_pending, "Sending", Brand.Slate)
-        MessageStatus.SENT -> Triple(R.drawable.ic_check, "Sent", Brand.Blue)
-        MessageStatus.FAILED -> Triple(R.drawable.ic_close, "Not sent", Brand.Danger)
+        MessageStatus.SENT -> Triple(R.drawable.ic_check, "Sent", Brand.Accent)
+        MessageStatus.FAILED -> Triple(R.drawable.ic_close, "Not sent", Brand.DangerText)
         MessageStatus.RECEIVED -> return
     }
     Icon(painterResource(icon), contentDescription = label, tint = tint, modifier = Modifier.padding(end = 4.dp).size(16.dp))

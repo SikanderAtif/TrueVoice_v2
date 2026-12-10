@@ -29,6 +29,15 @@ sealed interface CallState {
     data class Connecting(val peer: String) : CallState
     data class Active(val peer: String, val startedAt: Long) : CallState   // SystemClock.elapsedRealtime()
     data class Ended(val reason: String) : CallState
+
+    /** The other party's uid while a call is being made or running, else null. */
+    val peerUid: String? get() = when (this) {
+        is Outgoing -> peer
+        is Incoming -> peer
+        is Connecting -> peer
+        is Active -> peer
+        is Ended, Idle -> null
+    }
 }
 
 /**
@@ -36,7 +45,7 @@ sealed interface CallState {
  * All mutable call state is touched on ONE single-threaded dispatcher, so no locks are needed.
  *
  * Analysis model (each side only ever analyses the OTHER side's voice, and each side decides for itself):
- *   - Caller: analyses the callee iff the in-app "Deepfake detection" setting is ON.
+ *   - Caller: chooses per call: "Call with analysis" (ON) or "Call without analysis" (OFF).
  *   - Callee: chooses per call: "Answer with analysis" (ON) or "Answer without analysis" (OFF).
  *   - Nobody's analysis depends on the other party's choice. The other party is only NOTIFIED:
  *       offer.analysisActive  = "the caller's app is analysing this call"
@@ -67,6 +76,12 @@ class CallManager(
     private val _peerName = MutableStateFlow("")
     /** Display name of the other party (CallState.peer is their Firebase uid). */
     val peerName: StateFlow<String> = _peerName.asStateFlow()
+    private val _peerPhoto = MutableStateFlow<String?>(null)
+    /** Profile photo of the other party, or null if they have none. */
+    val peerPhoto: StateFlow<String?> = _peerPhoto.asStateFlow()
+    private val _minimised = MutableStateFlow(false)
+    /** The call is shown as a bar in the app header instead of the full call screen. Every call starts full screen. */
+    val minimised: StateFlow<Boolean> = _minimised.asStateFlow()
     val connected: StateFlow<Boolean> = signaling.connected
 
     // --- per-call fields ---
@@ -107,8 +122,9 @@ class CallManager(
         scope.launch { finish("Signed out", true); signaling.stop(); collector?.cancel() }
     }
 
-    /** @param toUid the callee's Firebase uid, @param toName their display name (for the UI). */
-    fun placeCall(toUid: String, toName: String) {
+    /** @param toUid the callee's Firebase uid, @param toName and @param toPhoto their name and photo (for the UI),
+     *  @param analyse true = "Call with analysis", false = "Call without analysis" (own analysis only). */
+    fun placeCall(toUid: String, toName: String, toPhoto: String?, analyse: Boolean) {
         scope.launch {
             val st = _state.value
             if (st !is CallState.Idle && st !is CallState.Ended) return@launch
@@ -119,8 +135,9 @@ class CallManager(
             resetCall()
             peer = target; callId = UUID.randomUUID().toString()
             _peerName.value = toName
+            _peerPhoto.value = toPhoto
             isCaller = true
-            analyseRemote = store.analysisEnabled
+            analyseRemote = analyse
             _state.value = CallState.Outgoing(peer)
             beginCallRuntime()
             try {
@@ -194,6 +211,12 @@ class CallManager(
     fun reject() { scope.launch { finish("Declined", true) } }
     fun hangup() { scope.launch { finish("Call ended", true) } }
 
+    /** An incoming call cannot be minimised: it has to be answered or declined first. */
+    fun setMinimised(on: Boolean) {
+        val st = _state.value
+        _minimised.value = on && (st is CallState.Outgoing || st is CallState.Connecting || st is CallState.Active)
+    }
+
     fun setMuted(m: Boolean) { _muted.value = m; track?.setEnabled(!m) }
     fun setSpeaker(on: Boolean) { _speaker.value = on; applySpeaker(on) }
 
@@ -230,16 +253,18 @@ class CallManager(
         isCaller = false
         _peerAnalysing.value = m.optBoolean("analysisActive")
         _peerName.value = directory.cachedName(from) ?: "Unknown caller"
+        _peerPhoto.value = directory.cachedPhoto(from)
         _state.value = CallState.Incoming(from, _peerAnalysing.value)
         Notifier.showIncoming(app, _peerName.value)
         startRinger()
         armTimeout()
-        // Resolve uid -> display name, then update the UI + notification if the call is still ringing.
+        // Resolve uid -> name and photo, then update the UI + notification if the call is still ringing.
         scope.launch {
-            val name = directory.nameOf(from)
+            val caller = directory.profileOf(from) ?: return@launch
             if (callId != id) return@launch
-            _peerName.value = name
-            if (_state.value is CallState.Incoming) Notifier.showIncoming(app, name)
+            _peerName.value = caller.displayName
+            _peerPhoto.value = caller.photoUrl
+            if (_state.value is CallState.Incoming) Notifier.showIncoming(app, caller.displayName)
         }
     }
 
@@ -356,7 +381,7 @@ class CallManager(
     // ------------------------------------------------------------------ deepfake detection
     private fun startDetection() {
         if (!analyseRemote) {
-            _analysis.value = Verdict.Off(if (isCaller) "turned off in your settings" else "you answered without analysis")
+            _analysis.value = Verdict.Off(if (isCaller) "you called without analysis" else "you answered without analysis")
             return
         }
         val id = callId
@@ -395,13 +420,13 @@ class CallManager(
     private fun resetCall() {
         pendingOffer = null; pendingIce.clear(); remoteDescSet = false; heldLocalIce = null
         analyseRemote = false; _peerAnalysing.value = false
-        _muted.value = false; _speaker.value = false
+        _muted.value = false; _speaker.value = false; _minimised.value = false
         _analysis.value = Verdict.Off("Not in a call")
     }
 
     private fun flashEnded(reason: String) {
         _state.value = CallState.Ended(reason)
-        scope.launch { delay(1_800.milliseconds); if (_state.value is CallState.Ended) _state.value = CallState.Idle }
+        scope.launch { delay(1_800.milliseconds); if (_state.value is CallState.Ended) { _state.value = CallState.Idle; _minimised.value = false } }
     }
 
     private fun finish(reason: String, notifyPeer: Boolean) {

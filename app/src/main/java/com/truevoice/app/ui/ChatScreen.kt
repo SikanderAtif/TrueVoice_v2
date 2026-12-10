@@ -114,7 +114,7 @@ fun ChatScreen(
             }
         },
         bottomBar = {
-            Surface(color = Color.White, modifier = Modifier.fillMaxWidth()) {
+            Surface(color = Brand.Card, modifier = Modifier.fillMaxWidth()) {
               // Stay above the navigation bar, and above the keyboard while typing.
               Box(Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))) {
                 if (!isFriend) {
@@ -142,7 +142,7 @@ fun ChatScreen(
                         IconButton(
                             onClick = { messenger.send(peer.uid, draft); onDraftChange("") },
                             enabled = canSend,
-                            modifier = Modifier.size(48.dp).clip(CircleShape).background(if (canSend) Brand.Blue else Color(0xFFA9BEDA))
+                            modifier = Modifier.size(48.dp).clip(CircleShape).background(if (canSend) Brand.Blue else Brand.Disabled)
                         ) {
                             Icon(painterResource(R.drawable.ic_send), contentDescription = "Send", tint = Color.White, modifier = Modifier.size(22.dp))
                         }
@@ -195,7 +195,7 @@ fun ChatScreen(
 private fun DayHeader(label: String) {
     Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
         Text(
-            label, fontSize = 12.sp, color = Brand.Deep, fontWeight = FontWeight.SemiBold,
+            label, fontSize = 12.sp, color = Brand.ChipText, fontWeight = FontWeight.SemiBold,
             modifier = Modifier.background(Brand.Ice, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
@@ -228,7 +228,7 @@ private fun Bubble(m: ChatMessage, selected: Boolean?, onToggle: () -> Unit, onR
             Modifier
                 .widthIn(max = 290.dp)
                 .background(
-                    if (mine) Brand.Blue else Color.White,
+                    if (mine) Brand.Blue else Brand.Card,
                     RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = if (mine) 16.dp else 4.dp, bottomEnd = if (mine) 4.dp else 16.dp)
                 )
                 .padding(horizontal = 12.dp, vertical = 8.dp),
