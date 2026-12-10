@@ -7,6 +7,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -34,7 +35,7 @@ private const val MIN_PASSWORD = 8
 
 /** Password input with an eye toggle to show/hide what's typed. */
 @Composable
-private fun PasswordField(
+internal fun PasswordField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
@@ -55,7 +56,32 @@ private fun PasswordField(
         },
         isError = isError,
         supportingText = supportingText?.let { { Text(it) } },
+        shape = FieldShape,
         modifier = Modifier.fillMaxWidth())
+}
+
+private val FieldShape = RoundedCornerShape(14.dp)
+private val ButtonShape = RoundedCornerShape(16.dp)
+
+/** Blue header with logo and title, then the form in a white card. Shared by all sign-up steps. */
+@Composable
+private fun AuthLayout(title: String, subtitle: String, form: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize().background(Brand.Mist).imePadding().verticalScroll(rememberScrollState())) {
+        BrandHeader {
+            Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 28.dp, bottom = 30.dp)) {
+                LogoTile(56.dp)
+                Spacer(Modifier.height(18.dp))
+                Text(title, fontSize = 30.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Spacer(Modifier.height(6.dp))
+                Text(subtitle, color = Color.White, fontSize = 15.sp, lineHeight = 21.sp)
+            }
+        }
+        Box(Modifier.padding(16.dp).navigationBarsPadding()) {
+            BrandCard {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = form)
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- sign in / create account
@@ -75,17 +101,15 @@ fun AuthScreen(auth: AuthRepository) {
     val formOk = emailOk && if (signUp) pass.length >= MIN_PASSWORD && pass == confirm else pass.isNotEmpty()
 
     Box(Modifier.fillMaxSize()) {
-        Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        AuthLayout(
+            if (signUp) "Create account" else "Sign in",
+            if (signUp) "You'll verify your email, then pick a unique display name that people use to find and call you."
+            else "Calls and chats with people you can trust."
         ) {
-            Spacer(Modifier.height(48.dp))
-            Text(if (signUp) "Create account" else "Sign in", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-            if (signUp) Text("You'll verify your email, then pick a unique display name that people use to find and call you.")
             notice?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
             OutlinedTextField(email, { email = it.trim(); error = null }, label = { Text("Email") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), modifier = Modifier.fillMaxWidth())
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), shape = FieldShape, modifier = Modifier.fillMaxWidth())
             PasswordField(pass, { pass = it; error = null }, "Password",
                 supportingText = if (signUp) "At least $MIN_PASSWORD characters" else null)
             if (signUp) {
@@ -97,7 +121,7 @@ fun AuthScreen(auth: AuthRepository) {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             info?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
 
-            Button(enabled = !busy && formOk, modifier = Modifier.fillMaxWidth(), onClick = {
+            Button(enabled = !busy && formOk, shape = ButtonShape, modifier = Modifier.fillMaxWidth().height(52.dp), onClick = {
                 busy = true; error = null; info = null
                 scope.launch {
                     (if (signUp) auth.signUp(email, pass) else auth.signIn(email, pass))
@@ -152,15 +176,12 @@ fun VerifyEmailScreen(auth: AuthRepository, email: String) {
     }
     LaunchedEffect(cooldown) { if (cooldown > 0) { delay(1_000); cooldown-- } }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Spacer(Modifier.height(48.dp))
-        Text("Verify your email", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text("We sent a verification link to $email. Open it (on this phone or any device), then come back here.")
+    AuthLayout("Verify your email", "We sent a verification link to $email. Open it (on this phone or any device), then come back here.") {
         Text("Can't find it? Check your spam or junk folder.", fontSize = 13.sp)
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         info?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
 
-        Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
+        Button(enabled = !busy, shape = ButtonShape, modifier = Modifier.fillMaxWidth().height(52.dp), onClick = {
             busy = true; error = null; info = null
             scope.launch {
                 if (auth.refresh() is AuthStage.NeedsVerification) error = "Not verified yet. Tap the link in the email first."
@@ -168,7 +189,7 @@ fun VerifyEmailScreen(auth: AuthRepository, email: String) {
             }
         }) { Text(if (busy) "Checking…" else "I've verified my email") }
 
-        OutlinedButton(enabled = !busy && cooldown == 0, modifier = Modifier.fillMaxWidth(), onClick = {
+        OutlinedButton(enabled = !busy && cooldown == 0, shape = ButtonShape, modifier = Modifier.fillMaxWidth().height(52.dp), onClick = {
             busy = true; error = null; info = null
             scope.launch {
                 auth.resendVerification()
@@ -210,12 +231,8 @@ fun ChooseNameScreen(auth: AuthRepository, directory: UserDirectory) {
             .getOrDefault(NameStatus.Offline)
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Spacer(Modifier.height(48.dp))
-        Text("Choose a display name", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Text("This is how people find and call you. It must be unique. 3–20 characters: letters, numbers, _ and .")
-
-        OutlinedTextField(name, { name = it.trim().take(20); error = null }, label = { Text("Display name") }, singleLine = true,
+    AuthLayout("Choose a display name", "This is how people find and call you. It must be unique. 3–20 characters: letters, numbers, _ and .") {
+        OutlinedTextField(name, { name = it.trim().take(20); error = null }, label = { Text("Display name") }, singleLine = true, shape = FieldShape,
             isError = status is NameStatus.Invalid || status is NameStatus.Taken,
             supportingText = {
                 when (val s = status) {
@@ -232,7 +249,7 @@ fun ChooseNameScreen(auth: AuthRepository, directory: UserDirectory) {
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
         Button(enabled = !busy && (status == NameStatus.Available || status == NameStatus.Offline),
-            modifier = Modifier.fillMaxWidth(), onClick = {
+            shape = ButtonShape, modifier = Modifier.fillMaxWidth().height(52.dp), onClick = {
                 busy = true; error = null
                 scope.launch {
                     auth.claimName(name).onFailure {
@@ -251,15 +268,19 @@ fun ChooseNameScreen(auth: AuthRepository, directory: UserDirectory) {
 // ---------------------------------------------------------------- misc
 @Composable
 fun LoadingScreen() {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    Box(Modifier.fillMaxSize().background(Brand.night), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            LogoTile(96.dp)
+            Spacer(Modifier.height(28.dp))
+            CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp)
+        }
+    }
 }
 
 @Composable
 fun AuthErrorScreen(message: String, onRetry: () -> Unit, onSignOut: () -> Unit) {
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("Couldn't load your account", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text(message, Modifier.padding(vertical = 12.dp))
-        Button(onClick = onRetry) { Text("Retry") }
+    AuthLayout("Couldn't load your account", message) {
+        Button(onClick = onRetry, shape = ButtonShape, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Retry") }
         TextButton(onClick = onSignOut) { Text("Sign out") }
     }
 }

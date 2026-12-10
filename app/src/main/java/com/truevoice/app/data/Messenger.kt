@@ -81,12 +81,25 @@ class Messenger(
     fun messages(peerUid: String): Flow<List<ChatMessage>> =
         store.flatMapLatest { it?.messagesFlow(peerUid) ?: flowOf(emptyList()) }
 
-    fun unreadCounts(): Flow<Map<String, Int>> =
-        store.flatMapLatest { it?.unreadFlow() ?: flowOf(emptyMap()) }
+    /** The chat list: latest message and unread count per friend, most recent first. */
+    fun conversations(): Flow<List<Conversation>> =
+        store.flatMapLatest { it?.conversationsFlow() ?: flowOf(emptyList()) }
 
     fun markRead(peerUid: String) {
         val s = store.value ?: return
         scope.launch { runCatching { s.markRead(peerUid) } }
+    }
+
+    /** Deletes messages from this phone only; the other person keeps their copy. */
+    fun deleteMessages(ids: Collection<String>) {
+        val s = store.value ?: return
+        scope.launch { runCatching { s.deleteMessages(ids) }.onFailure { Log.w(TAG, "delete messages", it) } }
+    }
+
+    /** Deletes whole chats from this phone only. */
+    fun deleteChats(peerUids: Collection<String>) {
+        val s = store.value ?: return
+        scope.launch { runCatching { s.deleteChats(peerUids) }.onFailure { Log.w(TAG, "delete chats", it) } }
     }
 
     fun send(peerUid: String, text: String) {

@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.TrueVoice" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.TrueVoice" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- Shown for a moment while the app starts: brand navy instead of a white flash. -->
+        <item name="android:windowBackground">#0A2A66</item>
+    </style>
 </resources>

@@ -11,8 +11,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -23,15 +25,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import coil.compose.AsyncImage
 import com.google.firebase.auth.userProfileChangeRequest
 import com.google.firebase.Firebase
 import com.google.firebase.storage.storage
@@ -43,29 +44,19 @@ import com.truevoice.app.call.CallState
 import com.truevoice.app.call.Verdict
 import com.truevoice.app.data.AuthStage
 import com.truevoice.app.data.AvatarStorage
-import com.truevoice.app.net.Net
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.truevoice.app.data.UserHit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
 fun TrueVoiceRoot(app: TrueVoiceApp) {
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Color(0xFF0099FF),
-            background = Color(0xFFF8F9FA)
-        )
-    ) {
+    TrueVoiceTheme {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             val state by app.callManager.state.collectAsStateWithLifecycle()
             val stage by app.auth.stage.collectAsStateWithLifecycle()
             var onboarded by remember { mutableStateOf(app.store.onboarded) }
             val scope = rememberCoroutineScope()
+            val nav = remember((stage as? AuthStage.Ready)?.uid) { HomeNav() }   // fresh for each account
             when {
                 state !is CallState.Idle -> CallScreen(app.callManager, state, app.store.analysisEnabled)
                 !onboarded -> OnboardingScreen(app) { onboarded = true }
@@ -77,7 +68,7 @@ fun TrueVoiceRoot(app: TrueVoiceApp) {
                     is AuthStage.Error -> AuthErrorScreen(s.message,
                         onRetry = { scope.launch { app.auth.refresh() } },
                         onSignOut = { app.auth.signOut() })
-                    is AuthStage.Ready -> HomeScreen(app, s)
+                    is AuthStage.Ready -> HomeScreen(app, s, nav)
                 }
             }
         }
@@ -117,78 +108,64 @@ fun OnboardingScreen(app: TrueVoiceApp, onDone: () -> Unit) {
         onDone()
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(32.dp))
-        Box(Modifier.size(80.dp).background(Color(0xFF0099FF), RoundedCornerShape(20.dp)), contentAlignment = Alignment.Center) {
-            Icon(painterResource(R.drawable.ic_shield), contentDescription = "Logo", tint = Color.White, modifier = Modifier.size(48.dp))
-        }
-        Spacer(Modifier.height(24.dp))
-        Text("Welcome to\nTrueVoice", fontSize = 28.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, lineHeight = 34.sp, color = Color(0xFF2C3E50))
-        Spacer(Modifier.height(32.dp))
-
-        Box(Modifier.fillMaxWidth().background(Color(0xFFE3F2FD), RoundedCornerShape(12.dp)).padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.ic_visibility), contentDescription = "Info", tint = Color(0xFF0099FF), modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(12.dp))
-                Text("Let's set up your protection in three easy steps.", color = Color(0xFF0077CC), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        BrandHeader {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 36.dp)) {
+                LogoTile(64.dp)
+                Spacer(Modifier.height(22.dp))
+                Text("Welcome to\nTrueVoice", fontSize = 32.sp, fontWeight = FontWeight.Bold, lineHeight = 38.sp, color = Color.White)
+                Spacer(Modifier.height(10.dp))
+                Text("Let's set up your protection in three easy steps.", color = Color.White, fontSize = 15.sp)
             }
         }
-
-        Spacer(Modifier.height(32.dp))
-        Text("System Permissions", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(16.dp))
-
-        PermissionCard(R.drawable.ic_mic, "Microphone Access", "Required to analyze incoming audio for deepfake patterns during calls.", true)
-        Spacer(Modifier.height(12.dp))
-        PermissionCard(R.drawable.ic_phone, "Phone Access", "Required to enable automated call forwarding to your secure VoIP number.", true)
-
-        Spacer(Modifier.height(48.dp))
-        Button(
-            modifier = Modifier.fillMaxWidth().height(56.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3E5FC), contentColor = Color(0xFF0077CC)),
-            onClick = { launcher.launch(perms) }
-        ) { Text("Secure My Network →", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
-        Spacer(Modifier.height(24.dp))
+        Column(Modifier.padding(24.dp).navigationBarsPadding()) {
+            SectionTitle("System Permissions")
+            Spacer(Modifier.height(14.dp))
+            PermissionCard(R.drawable.ic_mic, "Microphone Access", "Required to analyze incoming audio for deepfake patterns during calls.")
+            Spacer(Modifier.height(12.dp))
+            PermissionCard(R.drawable.ic_phone, "Phone Access", "Required to enable automated call forwarding to your secure VoIP number.")
+            Spacer(Modifier.height(32.dp))
+            Button(
+                modifier = Modifier.fillMaxWidth().height(56.dp),
+                shape = RoundedCornerShape(16.dp),
+                onClick = { launcher.launch(perms) }
+            ) { Text("Secure My Network →", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+        }
     }
 }
 
 @Composable
-fun PermissionCard(iconRes: Int, title: String, desc: String, checked: Boolean) {
-    Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
+fun PermissionCard(iconRes: Int, title: String, desc: String) {
+    BrandCard {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(48.dp).background(Color(0xFFE3F2FD), RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
-                Icon(painterResource(iconRes), contentDescription = null, tint = Color(0xFF0099FF), modifier = Modifier.size(24.dp))
+            Box(Modifier.size(48.dp).background(Brand.Ice, CircleShape), contentAlignment = Alignment.Center) {
+                Icon(painterResource(iconRes), contentDescription = null, tint = Brand.Blue, modifier = Modifier.size(24.dp))
             }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 15.sp)
-                }
-                Spacer(Modifier.height(2.dp))
-                Box(Modifier.background(Color(0xFFF0F0F0), RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp)) {
-                    Text("Required", fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.SemiBold)
-                }
+                Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Required", fontSize = 12.sp, color = Brand.Blue, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(4.dp))
-                Text(desc, fontSize = 12.sp, color = Color.Gray, lineHeight = 16.sp)
-            }
-            Spacer(Modifier.width(16.dp))
-            if (checked) {
-                Box(Modifier.size(24.dp).background(Color(0xFF0099FF), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                    Icon(painterResource(R.drawable.ic_visibility_off), contentDescription = "Checked", tint = Color.White, modifier = Modifier.size(14.dp))
-                }
-            } else {
-                Box(Modifier.size(24.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(12.dp)))
+                Text(desc, fontSize = 13.sp, color = Brand.Slate, lineHeight = 18.sp)
             }
         }
+    }
+}
+
+/** The app logo: white shield on a lighter tile, for use on the blue header. */
+@Composable
+fun LogoTile(size: androidx.compose.ui.unit.Dp) {
+    Box(Modifier.size(size).background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(size * 0.28f)), contentAlignment = Alignment.Center) {
+        Icon(painterResource(R.drawable.ic_shield), contentDescription = null, tint = Color.White, modifier = Modifier.size(size * 0.62f))
     }
 }
 
 // ---------------------------------------------------------------- home / dialer
 @Composable
-fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
+internal fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready, nav: HomeNav) {
     val cm = app.callManager
-    var selectedTab by remember { mutableIntStateOf(0) }
+    val ctx = LocalContext.current
+    val selectedTab = nav.tab
 
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<UserHit>>(emptyList()) }
@@ -200,21 +177,33 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
     val friends by remember(me.uid) { app.directory.friendsFlow(me.uid) }.collectAsStateWithLifecycle(emptyList())
     val requests by remember(me.uid) { app.directory.friendRequestsFlow(me.uid) }.collectAsStateWithLifecycle(emptyList())
     val sentReqs by remember(me.uid) { app.directory.sentRequestsFlow(me.uid) }.collectAsStateWithLifecycle(emptySet())
-    var viewingUser by remember { mutableStateOf<com.truevoice.app.data.UserHit?>(null) }
-    var chatWith by remember { mutableStateOf<com.truevoice.app.data.UserHit?>(null) }
-    val unread by remember(me.uid) { app.messenger.unreadCounts() }.collectAsStateWithLifecycle(emptyMap())
+    val conversations by remember(me.uid) { app.messenger.conversations() }.collectAsStateWithLifecycle(emptyList())
+    val unread = remember(conversations) { conversations.associate { it.peerUid to it.unread } }
+
+    // Chats with people who are no longer friends still show: look their names up once.
+    val otherNames = remember(me.uid) { mutableStateMapOf<String, String>() }
+    val strangers = conversations.map { it.peerUid }.filter { uid -> friends.none { it.uid == uid } && uid !in otherNames }.sorted()
+    LaunchedEffect(strangers) {
+        if (strangers.isEmpty()) return@LaunchedEffect
+        delay(1_500)   // the friends list is usually still loading; it restarts this when it arrives
+        strangers.forEach { uid ->
+            app.directory.nameOf(uid)
+            app.directory.cachedName(uid)?.let { otherNames[uid] = it }
+        }
+    }
+    val personFor = { uid: String ->
+        friends.firstOrNull { it.uid == uid } ?: UserHit(uid, otherNames[uid] ?: app.directory.cachedName(uid) ?: "TrueVoice user")
+    }
 
     // A message notification was tapped: open that friend's chat once the friends list has loaded.
     val openChatUid by app.openChat.collectAsStateWithLifecycle()
     LaunchedEffect(openChatUid, friends) {
         val uid = openChatUid ?: return@LaunchedEffect
         val friend = friends.firstOrNull { it.uid == uid } ?: return@LaunchedEffect
-        viewingUser = friend
-        chatWith = friend
+        nav.openChatFromList(friend)
         app.openChat.value = null
     }
 
-    val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(query) {
         searchError = null
         if (query.length < 2) { results = emptyList(); searching = false; return@LaunchedEffect }
@@ -226,15 +215,24 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
         searching = false
     }
 
-    val viewing = viewingUser
-    val chatPeer = chatWith
+    // Chats picked for deletion; one that has disappeared in the meantime no longer counts.
+    val picked = nav.selectedChats?.filterTo(mutableSetOf()) { uid -> conversations.any { it.peerUid == uid } }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    val page = nav.top
+    val chatPeer = (page as? Page.Chat)?.user
+    val viewing = (page as? Page.Profile)?.user
     if (chatPeer != null) {
-        // Back returns to the friend's profile (or the friends list if the chat was opened from there).
+        val peer = friends.firstOrNull { it.uid == chatPeer.uid } ?: chatPeer   // newest name and photo
         ChatScreen(
             messenger = app.messenger,
-            peer = friends.firstOrNull { it.uid == chatPeer.uid } ?: chatPeer,
+            peer = peer,
             isFriend = friends.any { it.uid == chatPeer.uid },
-            onBack = { chatWith = null }
+            draft = nav.drafts[chatPeer.uid].orEmpty(),
+            onDraftChange = { nav.drafts[chatPeer.uid] = it },
+            onCall = { micGate { cm.placeCall(peer.uid, peer.displayName) } },
+            onOpenProfile = { nav.open(Page.Profile(peer)) },
+            onBack = nav::back
         )
     } else if (viewing != null) {
         val isFriend = friends.any { it.uid == viewing.uid }
@@ -243,55 +241,76 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
             user = viewing,
             isFriend = isFriend,
             isPending = isPending,
-            onBack = { viewingUser = null },
+            onBack = nav::back,
             onAddFriend = { scope.launch { runCatching { app.directory.sendFriendRequest(me.uid, me.displayName, viewing.uid) } } },
             onCancelRequest = { scope.launch { runCatching { app.directory.cancelFriendRequest(me.uid, viewing.uid) } } },
             onRemoveFriend = { scope.launch { runCatching { app.directory.removeFriend(me.uid, viewing.uid) } } },
             onCall = { micGate { cm.placeCall(viewing.uid, viewing.displayName) } },
-            onMessage = { chatWith = viewing }
+            onMessage = { nav.open(Page.Chat(viewing)) }
         )
     } else Scaffold(
+        containerColor = Brand.Mist,
         topBar = {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Box(Modifier.size(40.dp).background(Color(0xFF0099FF), RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-                    Icon(painterResource(R.drawable.ic_shield), contentDescription = "Logo", tint = Color.White, modifier = Modifier.size(24.dp))
+            BrandHeader {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LogoTile(38.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text("TrueVoice", Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    TextButton(onClick = { cm.disconnect(); app.store.clearSession(); app.auth.signOut() }) {
+                        Text("Logout", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
                 }
-                Text("TrueVoice", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50))
-                TextButton(onClick = { cm.disconnect(); app.store.clearSession(); app.auth.signOut() }) {
-                    Text("Logout", color = Color.Red, fontWeight = FontWeight.Bold)
-                }
+                if (picked != null) SelectionHeader(
+                    picked.size, fontSize = 24.sp,
+                    onClose = { nav.selectedChats = null },
+                    onDelete = { confirmDelete = true },
+                    modifier = Modifier.padding(start = 8.dp, end = 20.dp, top = 8.dp, bottom = 18.dp).heightIn(min = 48.dp)
+                ) else Text(
+                    when (selectedTab) {
+                        TAB_CHATS -> "Chats"
+                        TAB_NOTIFICATIONS -> "Notifications"
+                        TAB_PROFILE -> "Your profile"
+                        else -> "Hi, ${me.displayName}"
+                    },
+                    Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = if (selectedTab == TAB_HOME) 10.dp else 18.dp)
+                        .heightIn(min = 48.dp).wrapContentHeight(),
+                    fontSize = 28.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                if (selectedTab == TAB_HOME) TextField(
+                    value = query,
+                    onValueChange = { query = it.trim().take(20) },
+                    placeholder = { Text("Search users by name", color = Brand.Slate) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.White, unfocusedContainerColor = Color.White,
+                        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent
+                    ),
+                    trailingIcon = { if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
+                )
             }
         },
         bottomBar = {
-            NavigationBar(containerColor = Color(0xFFF0F4F8)) {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(painterResource(R.drawable.ic_home), contentDescription = "Home") },
-                    label = { Text("Home", fontWeight = FontWeight.Bold) },
-                    colors = NavigationBarItemDefaults.colors(selectedIconColor = Color(0xFF0099FF), selectedTextColor = Color(0xFF0099FF), indicatorColor = Color.Transparent)
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = {
-                        BadgedBox(badge = { if (requests.isNotEmpty()) Badge { Text(requests.size.toString()) } }) {
-                            Icon(painterResource(R.drawable.ic_notifications), contentDescription = "Notifications")
-                        }
-                    },
-                    label = { Text("Notifications") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(painterResource(R.drawable.ic_person), contentDescription = "Profile") },
-                    label = { Text("Profile") }
-                )
+            NavigationBar(containerColor = Color.White) {
+                NavTab(selectedTab == TAB_HOME, "Home", R.drawable.ic_home) { nav.selectTab(TAB_HOME) }
+                NavTab(selectedTab == TAB_CHATS, "Chats", R.drawable.ic_chat, badge = conversations.sumOf { it.unread }) { nav.selectTab(TAB_CHATS) }
+                NavTab(selectedTab == TAB_NOTIFICATIONS, "Notifications", R.drawable.ic_notifications, badge = requests.size) { nav.selectTab(TAB_NOTIFICATIONS) }
+                NavTab(selectedTab == TAB_PROFILE, "Profile", R.drawable.ic_person) { nav.selectTab(TAB_PROFILE) }
             }
         }
     ) { innerPadding ->
-        if (selectedTab == 2) {
+        if (selectedTab == TAB_PROFILE) {
             ProfileTab(app, me, Modifier.padding(innerPadding))
+        } else if (selectedTab == TAB_CHATS) {
+            ChatsTab(
+                conversations, personFor,
+                selected = picked,
+                onSelectedChange = { nav.selectedChats = it },
+                onOpen = { nav.open(Page.Chat(it)) },
+                onFindFriends = { nav.selectTab(TAB_HOME) },
+                modifier = Modifier.padding(innerPadding)
+            )
         } else {
             var isRefreshing by remember { mutableStateOf(false) }
             @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -306,31 +325,16 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
                 },
                 modifier = Modifier.fillMaxSize().padding(innerPadding)
             ) {
-                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
 
-                    if (selectedTab == 0) {
-                        Spacer(Modifier.height(16.dp))
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it.trim().take(20) },
-                            placeholder = { Text("Search users by name", color = Color.Gray) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            trailingIcon = { if (searching) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
-                        )
+                    if (selectedTab == TAB_HOME) {
+                        Spacer(Modifier.height(20.dp))
                         searchError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         if (query.length >= 2 && !searching && results.isEmpty() && searchError == null) {
-                            Text("No one found with that name.", fontSize = 13.sp, color = Color.Gray, modifier = Modifier.padding(top = 8.dp))
+                            Text("No one found with that name.", fontSize = 14.sp, color = Brand.Slate, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp))
                         }
-
-                        Spacer(Modifier.height(32.dp))
-
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(if (query.isNotEmpty()) "Search Results" else "Friends", fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 16.sp)
-                        }
-
-                        Spacer(Modifier.height(16.dp))
+                        SectionTitle(if (query.isNotEmpty()) "Search Results" else "Friends")
+                        Spacer(Modifier.height(12.dp))
 
                         if (query.isNotEmpty()) {
                             if (results.isNotEmpty()) {
@@ -340,7 +344,7 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
                                         photoUrl = hit.photoUrl,
                                         isFriend = friends.any { it.uid == hit.uid },
                                         isPending = sentReqs.contains(hit.uid),
-                                        onClick = { viewingUser = hit },
+                                        onClick = { nav.open(Page.Profile(hit)) },
                                         onAddFriend = {
                                             scope.launch {
                                                 runCatching { app.directory.sendFriendRequest(me.uid, me.displayName, hit.uid) }
@@ -361,21 +365,19 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
                                         name = friend.displayName,
                                         photoUrl = friend.photoUrl,
                                         unread = unread[friend.uid] ?: 0,
-                                        onClick = { viewingUser = friend }
+                                        onClick = { nav.open(Page.Profile(friend)) }
                                     )
                                 }
                             } else {
-                                Text("Search for users to add friends and start a secure call.", color = Color.Gray, modifier = Modifier.padding(vertical = 16.dp))
+                                EmptyState(R.drawable.ic_contacts, "No friends yet", "Search for users to add friends and start a secure call.")
                             }
                         }
-                    } else if (selectedTab == 1) {
-                        Spacer(Modifier.height(16.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Friend Requests", fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 16.sp)
-                        }
-                        Spacer(Modifier.height(16.dp))
+                    } else {
+                        Spacer(Modifier.height(20.dp))
+                        SectionTitle("Friend Requests")
+                        Spacer(Modifier.height(12.dp))
                         if (requests.isEmpty()) {
-                            Text("No new friend requests.", color = Color.Gray, modifier = Modifier.padding(vertical = 16.dp))
+                            EmptyState(R.drawable.ic_notifications, "No new friend requests", "When someone adds you, you can accept them here.")
                         } else {
                             requests.forEach { req ->
                                 RequestCard(
@@ -399,6 +401,38 @@ fun HomeScreen(app: TrueVoiceApp, me: AuthStage.Ready) {
             } // close PullToRefreshBox
         }
     }
+
+    if (confirmDelete && !picked.isNullOrEmpty()) DeleteDialog(
+        title = deleteChatsTitle(picked.size),
+        text = "All messages will be permanently deleted from this phone. The other person keeps their copy.",
+        onConfirm = {
+            app.messenger.deleteChats(picked)
+            picked.forEach { com.truevoice.app.notify.MessageNotifier.cancel(ctx, it) }
+            confirmDelete = false
+            nav.selectedChats = null
+        },
+        onDismiss = { confirmDelete = false }
+    )
+}
+
+private fun deleteChatsTitle(n: Int) = if (n == 1) "Delete this chat?" else "Delete $n chats?"
+
+@Composable
+private fun RowScope.NavTab(selected: Boolean, label: String, iconRes: Int, badge: Int = 0, onClick: () -> Unit) {
+    NavigationBarItem(
+        selected = selected,
+        onClick = onClick,
+        icon = {
+            BadgedBox(badge = {
+                if (badge > 0) Badge(containerColor = Brand.Danger, contentColor = Color.White) { Text(countLabel(badge)) }
+            }) { Icon(painterResource(iconRes), contentDescription = null) }
+        },
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
+        colors = NavigationBarItemDefaults.colors(
+            selectedIconColor = Color.White, indicatorColor = Brand.Blue, selectedTextColor = Brand.Blue,
+            unselectedIconColor = Brand.Slate, unselectedTextColor = Brand.Slate
+        )
+    )
 }
 
 @Composable
@@ -417,42 +451,30 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
         if (uri != null) newPhotoUri = uri
     }
 
-    Column(modifier.fillMaxSize().padding(horizontal = 24.dp).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(32.dp))
-
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      BrandCard {
+       Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(contentAlignment = Alignment.BottomEnd) {
-            Box(Modifier.size(100.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(50.dp)), contentAlignment = Alignment.Center) {
-                if (newPhotoUri != null || photoUri != null) {
-                    AsyncImage(
-                        model = newPhotoUri ?: photoUri,
-                        contentDescription = "Profile Photo",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize().background(Color.Transparent, RoundedCornerShape(50.dp))
-                    )
-                } else {
-                    Icon(painterResource(R.drawable.ic_person), contentDescription = null, tint = Color.White, modifier = Modifier.size(60.dp))
-                }
-            }
+            Avatar(me.displayName, newPhotoUri ?: photoUri, 112.dp, Modifier.border(4.dp, Brand.Ice, CircleShape))
             IconButton(
                 onClick = { launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                modifier = Modifier.size(32.dp).background(Color.White, RoundedCornerShape(16.dp))
+                modifier = Modifier.size(40.dp).background(Brand.Blue, CircleShape).border(3.dp, Color.White, CircleShape)
             ) {
-                Icon(painterResource(R.drawable.ic_edit), contentDescription = "Edit Photo", tint = Color(0xFF0099FF), modifier = Modifier.size(18.dp))
+                Icon(painterResource(R.drawable.ic_edit), contentDescription = "Edit Photo", tint = Color.White, modifier = Modifier.size(18.dp))
             }
         }
         if (photoUri != null || newPhotoUri != null) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             TextButton(onClick = { photoUri = null; newPhotoUri = null }) {
-                Icon(painterResource(R.drawable.ic_close), null, tint = Color.Red, modifier = Modifier.size(16.dp))
+                Icon(painterResource(R.drawable.ic_close), null, tint = Brand.Danger, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Remove Photo", color = Color.Red, fontSize = 12.sp)
+                Text("Remove Photo", color = Brand.Danger, fontSize = 13.sp)
             }
         }
 
-        Spacer(Modifier.height(16.dp))
-        Text(me.displayName, fontWeight = FontWeight.Bold, fontSize = 24.sp, color = Color(0xFF2C3E50))
-
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(12.dp))
+        Text(me.displayName, fontWeight = FontWeight.Bold, fontSize = 24.sp)
+        Spacer(Modifier.height(20.dp))
 
         OutlinedTextField(
             value = editName,
@@ -460,19 +482,18 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
             label = { Text("Display Name") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp)
+            shape = RoundedCornerShape(14.dp)
         )
 
         Spacer(Modifier.height(8.dp))
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
-        if (success) { Text("Profile updated!", color = Color(0xFF00C853), fontSize = 13.sp) }
+        if (success) { Text("Profile updated!", color = Brand.Success, fontWeight = FontWeight.SemiBold, fontSize = 13.sp) }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(16.dp))
 
         Button(
-            modifier = Modifier.height(48.dp).fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0099FF)),
+            modifier = Modifier.height(50.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
             enabled = !isSaving,
             onClick = {
                 isSaving = true
@@ -524,15 +545,15 @@ fun ProfileTab(app: TrueVoiceApp, me: AuthStage.Ready, modifier: Modifier = Modi
             else Text("Save Changes", fontWeight = FontWeight.Bold, color = Color.White)
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
 
         OutlinedButton(
-            modifier = Modifier.height(48.dp).fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.height(50.dp).fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
             onClick = { showEmailDialog = true }
-        ) { Text("Change Email", color = Color(0xFF0099FF), fontWeight = FontWeight.Bold) }
-
-        Spacer(Modifier.height(24.dp))
+        ) { Text("Change Email", fontWeight = FontWeight.Bold) }
+       }
+      }
     }
 
     if (showEmailDialog) {
@@ -555,9 +576,9 @@ fun ChangeEmailDialog(auth: com.truevoice.app.data.AuthRepository, onDismiss: ()
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (success) {
-                    Text("A verification link has been sent to your new email address. Please click it to complete the change, then sign in again.", color = Color(0xFF00C853))
+                    Text("A verification link has been sent to your new email address. Please click it to complete the change, then sign in again.", color = Brand.Success)
                 } else {
-                    Text("To link a new email, we need to verify your current password.", fontSize = 13.sp, color = Color.Gray)
+                    Text("To link a new email, we need to verify your current password.", fontSize = 13.sp, color = Brand.Slate)
                     OutlinedTextField(
                         value = newEmail,
                         onValueChange = { newEmail = it.trim() },
@@ -565,13 +586,7 @@ fun ChangeEmailDialog(auth: com.truevoice.app.data.AuthRepository, onDismiss: ()
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("Current Password") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    PasswordField(password, { password = it }, "Current Password")
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
                 }
             }
@@ -598,107 +613,59 @@ fun ChangeEmailDialog(auth: com.truevoice.app.data.AuthRepository, onDismiss: ()
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Shared layout of every person in a list: avatar, name, a line of detail, then actions. */
+@Composable
+private fun PersonCard(
+    name: String, photoUrl: String?, detail: String, detailColor: Color = Brand.Slate,
+    onClick: (() -> Unit)? = null, trailing: @Composable RowScope.() -> Unit
+) {
+    BrandCard(Modifier.padding(bottom = 10.dp), onClick = onClick) {
+        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Avatar(name, photoUrl, 50.dp)
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(name, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(2.dp))
+                Text(detail, color = detailColor, fontSize = 13.sp, fontWeight = if (detailColor == Brand.Slate) FontWeight.Normal else FontWeight.Bold)
+            }
+            trailing()
+        }
+    }
+}
+
+/** Round tinted icon button. */
+@Composable
+private fun TintedIconButton(iconRes: Int, label: String, tint: Color, onClick: () -> Unit) {
+    IconButton(onClick = onClick, colors = IconButtonDefaults.iconButtonColors(containerColor = tint.copy(alpha = 0.12f), contentColor = tint)) {
+        Icon(painterResource(iconRes), contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+    }
+}
+
 @Composable
 fun SearchUserCard(name: String, photoUrl: String?, isFriend: Boolean, isPending: Boolean, onClick: () -> Unit, onAddFriend: () -> Unit, onCancelRequest: () -> Unit) {
-    Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-    ) {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(48.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
-                if (photoUrl != null) {
-                    AsyncImage(model = photoUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().background(Color.Transparent, RoundedCornerShape(24.dp)))
-                } else {
-                    Icon(painterResource(R.drawable.ic_person), contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
-                }
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(name, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 15.sp)
-                Spacer(Modifier.height(4.dp))
-                Text(if (isFriend) "Friend" else "Not friend", color = Color.Gray, fontSize = 12.sp)
-            }
-            if (!isFriend) {
-                if (isPending) {
-                    IconButton(onClick = onCancelRequest) {
-                        Icon(painterResource(R.drawable.ic_pending), contentDescription = "Cancel Request", tint = Color.Gray)
-                    }
-                } else {
-                    IconButton(onClick = onAddFriend) {
-                        Icon(painterResource(R.drawable.ic_add), contentDescription = "Add Friend", tint = Color(0xFF0099FF))
-                    }
-                }
-            }
+    val detail = when { isFriend -> "Friend"; isPending -> "Request sent"; else -> "Not friend" }
+    PersonCard(name, photoUrl, detail, if (isFriend) Brand.Success else Brand.Slate, onClick) {
+        if (!isFriend) {
+            if (isPending) TintedIconButton(R.drawable.ic_pending, "Cancel Request", Brand.Slate, onCancelRequest)
+            else TintedIconButton(R.drawable.ic_add, "Add Friend", Brand.Blue, onAddFriend)
         }
     }
 }
 
 @Composable
 fun RequestCard(name: String, onAccept: () -> Unit, onDecline: () -> Unit) {
-    Card(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-    ) {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(48.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
-                Icon(painterResource(R.drawable.ic_person), contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(name, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 15.sp)
-                Spacer(Modifier.height(4.dp))
-                Text("Wants to be friends", color = Color.Gray, fontSize = 12.sp)
-            }
-            IconButton(onClick = onAccept) {
-                Icon(painterResource(R.drawable.ic_check), contentDescription = "Accept", tint = Color(0xFF00C853))
-            }
-            IconButton(onClick = onDecline) {
-                Icon(painterResource(R.drawable.ic_close), contentDescription = "Decline", tint = Color(0xFFD50000))
-            }
-        }
+    PersonCard(name, null, "Wants to be friends") {
+        TintedIconButton(R.drawable.ic_check, "Accept", Brand.Success, onAccept)
+        Spacer(Modifier.width(8.dp))
+        TintedIconButton(R.drawable.ic_close, "Decline", Brand.Danger, onDecline)
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FriendCard(name: String, photoUrl: String?, unread: Int = 0, onClick: () -> Unit) {
-    Card(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-    ) {
-        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(48.dp).background(Color(0xFFE0E0E0), RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
-                if (photoUrl != null) {
-                    AsyncImage(model = photoUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().background(Color.Transparent, RoundedCornerShape(24.dp)))
-                } else {
-                    Icon(painterResource(R.drawable.ic_person), contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
-                }
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text(name, fontWeight = FontWeight.Bold, color = Color(0xFF2C3E50), fontSize = 15.sp)
-                Spacer(Modifier.height(4.dp))
-                if (unread > 0) {
-                    Text(if (unread == 1) "1 new message" else "$unread new messages", color = Color(0xFF0099FF), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                } else {
-                    Text("Tap to call or message", color = Color.Gray, fontSize = 12.sp)
-                }
-            }
-            if (unread > 0) {
-                Badge(containerColor = Color(0xFF0099FF)) { Text(if (unread > 99) "99+" else unread.toString(), color = Color.White) }
-                Spacer(Modifier.width(12.dp))
-            }
-            Icon(painterResource(R.drawable.ic_phone), contentDescription = "Call", tint = Color(0xFF0099FF))
-        }
+    val detail = when (unread) { 0 -> "Tap to call or message"; 1 -> "1 new message"; else -> "$unread new messages" }
+    PersonCard(name, photoUrl, detail, if (unread > 0) Brand.Blue else Brand.Slate, onClick) {
+        if (unread > 0) CountBadge(unread)
     }
 }
 
@@ -712,26 +679,29 @@ fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boolean) {
     val peerAnalysing by cm.peerAnalysing.collectAsStateWithLifecycle()
     val peerName by cm.peerName.collectAsStateWithLifecycle()
 
-    Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween) {
+    CompositionLocalProvider(LocalContentColor provides Color.White) {
+    Column(
+        Modifier.fillMaxSize().background(Brand.night).systemBarsPadding().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween
+    ) {
         when (state) {
             is CallState.Incoming -> {
                 Header("Incoming call", peerName)
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (state.peerAnalyses) {
-                        Card { Text("$peerName's app analyses call audio live to detect AI-generated voices. Audio is not recorded or stored.", Modifier.padding(16.dp)) }
+                        Card(colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.14f), contentColor = Color.White)) { Text("$peerName's app analyses call audio live to detect AI-generated voices. Audio is not recorded or stored.", Modifier.padding(16.dp)) }
                     }
                     Text("Analysis checks the other person's voice for AI generation. Your choice below applies to this call only.", fontSize = 13.sp)
                     val withA = { micGate { cm.accept(true) } }
                     val withoutA = { micGate { cm.accept(false) } }
                     if (defaultAnalysis) {
-                        Button(modifier = Modifier.fillMaxWidth(), onClick = withA) { Text("Answer with analysis") }
-                        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = withoutA) { Text("Answer without analysis") }
+                        CallButton("Answer with analysis", Brand.Success, withA)
+                        CallButton("Answer without analysis", Color.White.copy(alpha = 0.16f), withoutA)
                     } else {
-                        Button(modifier = Modifier.fillMaxWidth(), onClick = withoutA) { Text("Answer without analysis") }
-                        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = withA) { Text("Answer with analysis") }
+                        CallButton("Answer without analysis", Brand.Success, withoutA)
+                        CallButton("Answer with analysis", Color.White.copy(alpha = 0.16f), withA)
                     }
-                    Button(modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)),
-                        onClick = { cm.reject() }) { Text("Decline") }
+                    CallButton("Decline", Brand.Danger) { cm.reject() }
                 }
             }
             is CallState.Outgoing -> { Header("Calling…", peerName); HangUp(cm) }
@@ -748,8 +718,12 @@ fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boolean) {
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        FilterChip(selected = muted, onClick = { cm.setMuted(!muted) }, label = { Text(if (muted) "Muted" else "Mute") })
-                        FilterChip(selected = speaker, onClick = { cm.setSpeaker(!speaker) }, label = { Text("Speaker") })
+                        val chip = FilterChipDefaults.filterChipColors(
+                            containerColor = Color.White.copy(alpha = 0.16f), labelColor = Color.White,
+                            selectedContainerColor = Color.White, selectedLabelColor = Brand.Navy
+                        )
+                        FilterChip(selected = muted, onClick = { cm.setMuted(!muted) }, label = { Text(if (muted) "Muted" else "Mute") }, colors = chip, border = null)
+                        FilterChip(selected = speaker, onClick = { cm.setSpeaker(!speaker) }, label = { Text("Speaker") }, colors = chip, border = null)
                     }
                     HangUp(cm)
                 }
@@ -758,19 +732,31 @@ fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boolean) {
             CallState.Idle -> Unit
         }
     }
-}
-
-@Composable fun Header(title: String, sub: String) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 48.dp)) {
-        Text(title, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-        if (sub.isNotEmpty()) Text(sub, fontSize = 20.sp)
     }
 }
 
-@Composable fun HangUp(cm: CallManager) {
-    Button(modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)),
-        onClick = { cm.hangup() }) { Text("Hang up") }
+@Composable fun Header(title: String, sub: String) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 40.dp)) {
+        if (sub.isNotEmpty()) {
+            Box(Modifier.size(148.dp).background(Color.White.copy(alpha = 0.10f), CircleShape), contentAlignment = Alignment.Center) {
+                Avatar(sub, null, 112.dp, Modifier.border(3.dp, Color.White, CircleShape))
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(sub, fontSize = 28.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(4.dp))
+            Text(title, fontSize = 18.sp)
+        } else Text(title, fontSize = 28.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+    }
 }
+
+@Composable private fun CallButton(label: String, color: Color, onClick: () -> Unit) {
+    Button(
+        modifier = Modifier.fillMaxWidth().height(54.dp), shape = RoundedCornerShape(27.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Color.White), onClick = onClick
+    ) { Text(label, fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+}
+
+@Composable fun HangUp(cm: CallManager) = CallButton("Hang up", Brand.Danger) { cm.hangup() }
 
 @Composable fun VerdictBanner(v: Verdict) {
     val (bg, text) = when (v) {
@@ -785,10 +771,9 @@ fun CallScreen(cm: CallManager, state: CallState, defaultAnalysis: Boolean) {
     }
 }
 
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun OtherUserProfileScreen(
-    user: com.truevoice.app.data.UserHit,
+internal fun OtherUserProfileScreen(
+    user: UserHit,
     isFriend: Boolean,
     isPending: Boolean,
     onBack: () -> Unit,
@@ -799,55 +784,42 @@ private fun OtherUserProfileScreen(
     onMessage: () -> Unit
 ) {
     androidx.activity.compose.BackHandler(onBack = onBack)
-    androidx.compose.material3.Scaffold(
-        topBar = {
-            androidx.compose.material3.TopAppBar(
-                title = {},
-                navigationIcon = {
-                    androidx.compose.material3.IconButton(onClick = onBack) { androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_back), "Back") }
-                }
-            )
+    Column(Modifier.fillMaxSize().background(Brand.Mist).verticalScroll(rememberScrollState())) {
+        BrandHeader {
+            IconButton(onClick = onBack, modifier = Modifier.padding(start = 8.dp, top = 8.dp)) {
+                Icon(painterResource(R.drawable.ic_back), "Back", tint = Color.White)
+            }
+            Column(Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, bottom = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Avatar(user.displayName, user.photoUrl, 124.dp, Modifier.border(4.dp, Color.White, CircleShape))
+                Spacer(Modifier.height(14.dp))
+                Text(user.displayName, fontWeight = FontWeight.Bold, fontSize = 26.sp, color = Color.White, textAlign = TextAlign.Center)
+            }
         }
-    ) { innerPadding ->
-        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize().padding(innerPadding).padding(24.dp), horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.size(120.dp).background(androidx.compose.ui.graphics.Color(0xFFE0E0E0), androidx.compose.foundation.shape.RoundedCornerShape(60.dp)), contentAlignment = androidx.compose.ui.Alignment.Center) {
-                if (user.photoUrl != null) {
-                    coil.compose.AsyncImage(model = user.photoUrl, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = androidx.compose.ui.Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Transparent, androidx.compose.foundation.shape.RoundedCornerShape(60.dp)))
-                } else {
-                    androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_person), null, tint = androidx.compose.ui.graphics.Color.White, modifier = androidx.compose.ui.Modifier.size(70.dp))
-                }
+        Column(Modifier.padding(20.dp).navigationBarsPadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val shape = RoundedCornerShape(16.dp)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Button(onClick = onCall, modifier = Modifier.weight(1f).height(54.dp), shape = shape,
+                    colors = ButtonDefaults.buttonColors(containerColor = Brand.Success)) { IconLabel(R.drawable.ic_phone, "Call") }
+                Button(onClick = onMessage, enabled = isFriend, modifier = Modifier.weight(1f).height(54.dp), shape = shape) { IconLabel(R.drawable.ic_chat, "Message") }
             }
-            androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(16.dp))
-            androidx.compose.material3.Text(user.displayName, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, fontSize = 24.sp, color = androidx.compose.ui.graphics.Color(0xFF2C3E50))
-            androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(32.dp))
-
             if (isFriend) {
-                androidx.compose.material3.Button(onClick = onRemoveFriend, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFFD50000))) {
-                    androidx.compose.material3.Text("Remove Friend")
-                }
+                OutlinedButton(onClick = onRemoveFriend, modifier = Modifier.fillMaxWidth().height(50.dp), shape = shape,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Brand.Danger)) { Text("Remove Friend", fontWeight = FontWeight.Bold) }
             } else {
+                Text("Add ${user.displayName} as a friend to send messages.", color = Brand.Slate, fontSize = 14.sp)
                 if (isPending) {
-                    androidx.compose.material3.Button(onClick = onCancelRequest, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF9E9E9E))) {
-                        androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            androidx.compose.material3.Icon(androidx.compose.ui.res.painterResource(R.drawable.ic_pending), contentDescription = null, modifier = androidx.compose.ui.Modifier.size(18.dp))
-                            androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.width(8.dp))
-                            androidx.compose.material3.Text("Cancel Request")
-                        }
-                    }
+                    OutlinedButton(onClick = onCancelRequest, modifier = Modifier.fillMaxWidth().height(50.dp), shape = shape) { IconLabel(R.drawable.ic_pending, "Cancel Request") }
                 } else {
-                    androidx.compose.material3.Button(onClick = onAddFriend, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF0099FF))) {
-                        androidx.compose.material3.Text("Add Friend")
-                    }
+                    Button(onClick = onAddFriend, modifier = Modifier.fillMaxWidth().height(50.dp), shape = shape) { IconLabel(R.drawable.ic_add, "Add Friend") }
                 }
-            }
-            androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(12.dp))
-            androidx.compose.material3.Button(onClick = onCall, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF00C853))) {
-                androidx.compose.material3.Text("Call")
-            }
-            androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(12.dp))
-            androidx.compose.material3.OutlinedButton(onClick = onMessage, enabled = isFriend, modifier = androidx.compose.ui.Modifier.fillMaxWidth().height(48.dp)) {
-                androidx.compose.material3.Text("Message")
             }
         }
     }
+}
+
+@Composable
+private fun IconLabel(iconRes: Int, label: String) {
+    Icon(painterResource(iconRes), contentDescription = null, modifier = Modifier.size(20.dp))
+    Spacer(Modifier.width(8.dp))
+    Text(label, fontWeight = FontWeight.Bold)
 }

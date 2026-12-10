@@ -2,6 +2,7 @@ package com.truevoice.app.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,11 @@ data class ChatMessage(
     val timestamp: Long,
     val status: MessageStatus,
 )
+
+/** One row of the chat list: the latest message with a friend and how many are unread. */
+data class Conversation(val last: ChatMessage, val unread: Int) {
+    val peerUid: String get() = last.peerUid
+}
 
 /**
  * Chat history kept only on this phone (one SQLite file per signed-in account), so chats
@@ -57,14 +63,24 @@ class ChatStore(context: Context, ownerUid: String) :
     fun messagesFlow(peerUid: String): Flow<List<ChatMessage>> =
         version.map { runCatching { load(peerUid) }.getOrDefault(emptyList()) }.flowOn(Dispatchers.IO)
 
-    /** Unread incoming message count per friend uid. */
-    fun unreadFlow(): Flow<Map<String, Int>> = version.map {
-        runCatching {
-            readableDatabase.rawQuery("SELECT peer, COUNT(*) FROM messages WHERE unread = 1 GROUP BY peer", null).use { c ->
-                buildMap { while (c.moveToNext()) put(c.getString(0), c.getInt(1)) }
-            }
-        }.getOrDefault(emptyMap())
-    }.flowOn(Dispatchers.IO)
+    /** Every chat that has messages, most recent first. */
+    fun conversationsFlow(): Flow<List<Conversation>> =
+        version.map { runCatching { loadConversations() }.getOrDefault(emptyList()) }.flowOn(Dispatchers.IO)
+
+    private fun loadConversations(): List<Conversation> =
+        readableDatabase.rawQuery(
+            """SELECT m.id, m.peer, m.outgoing, m.text, m.ts, m.status,
+                      (SELECT COUNT(*) FROM messages u WHERE u.peer = p.peer AND u.unread = 1)
+               FROM (SELECT DISTINCT peer FROM messages) p
+               JOIN messages m ON m.rowid =
+                    (SELECT x.rowid FROM messages x WHERE x.peer = p.peer ORDER BY x.ts DESC, x.rowid DESC LIMIT 1)
+               ORDER BY m.ts DESC, m.rowid DESC""", null
+        ).use { c -> buildList { while (c.moveToNext()) add(Conversation(c.message(), c.getInt(6))) } }
+
+    /** Reads a row selected as: id, peer, outgoing, text, ts, status. */
+    private fun Cursor.message() = ChatMessage(
+        getString(0), getString(1), getInt(2) == 1, getString(3), getLong(4), MessageStatus.of(getInt(5))
+    )
 
     private fun load(peerUid: String): List<ChatMessage> =
         readableDatabase.rawQuery(
@@ -72,9 +88,7 @@ class ChatStore(context: Context, ownerUid: String) :
             arrayOf(peerUid)
         ).use { c ->
             buildList {
-                while (c.moveToNext()) add(
-                    ChatMessage(c.getString(0), c.getString(1), c.getInt(2) == 1, c.getString(3), c.getLong(4), MessageStatus.of(c.getInt(5)))
-                )
+                while (c.moveToNext()) add(c.message())
             }
         }
 
@@ -101,6 +115,24 @@ class ChatStore(context: Context, ownerUid: String) :
         if (n > 0) changed()
     }
 
+    /** Permanently removes messages from this phone. */
+    fun deleteMessages(ids: Collection<String>) = deleteWhere("id", ids)
+
+    /** Permanently removes whole chats from this phone. */
+    fun deleteChats(peerUids: Collection<String>) = deleteWhere("peer", peerUids)
+
+    private fun deleteWhere(column: String, values: Collection<String>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            values.forEach { db.delete("messages", "$column = ?", arrayOf(it)) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        changed()
+    }
+
     fun idsWithStatus(status: MessageStatus): List<String> =
         readableDatabase.rawQuery("SELECT id FROM messages WHERE status = ?", arrayOf(status.code.toString())).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0)) }
@@ -108,7 +140,6 @@ class ChatStore(context: Context, ownerUid: String) :
 
     fun get(id: String): ChatMessage? =
         readableDatabase.rawQuery("SELECT id, peer, outgoing, text, ts, status FROM messages WHERE id = ?", arrayOf(id)).use { c ->
-            if (!c.moveToFirst()) null
-            else ChatMessage(c.getString(0), c.getString(1), c.getInt(2) == 1, c.getString(3), c.getLong(4), MessageStatus.of(c.getInt(5)))
+            if (c.moveToFirst()) c.message() else null
         }
 }
